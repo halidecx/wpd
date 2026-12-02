@@ -737,10 +737,16 @@ pub fn argb_to_yuva(
         let pair = row + 1 < row_end;
         let span = if pair { 4 * width + stride } else { 4 * width };
         let src = argb.row(row, 0, span);
-        let [y, u, v, _] = dst;
+        let [y, u, v, a] = dst;
 
         (dsp.argb_to_y)(y.row_mut(row, 0, width), &src[..4 * width]);
+        if want_alpha {
+            extract_alpha(a.row_mut(row, 0, width), &src[..4 * width]);
+        }
         if pair {
+            if want_alpha {
+                extract_alpha(a.row_mut(row + 1, 0, width), &src[stride..]);
+            }
             (dsp.argb_to_y)(y.row_mut(row + 1, 0, width), &src[stride..]);
         }
         (dsp.argb_to_uv)(
@@ -752,13 +758,6 @@ pub fn argb_to_yuva(
             want_alpha,
         );
         row += 2;
-    }
-
-    if !want_alpha {
-        return;
-    }
-    for row in row_start..row_end {
-        extract_alpha(dst[3].row_mut(row, 0, width), argb.row(row, 0, 4 * width));
     }
 }
 

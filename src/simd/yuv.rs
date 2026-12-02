@@ -26,6 +26,102 @@ fn scale_channels<S: Simd, const BIAS: u16, const FIRST: bool>(
     (scaled & !(255 << shift)) | (alpha << shift)
 }
 
+pub fn multiply_plane<S: Backend>(plane: &mut [u8], alpha: &[u8]) {
+    use fearless_simd::u8x32;
+    let s = S::detected();
+    s.vectorize(
+        #[inline(always)]
+        || {
+            let n = plane.len().min(alpha.len());
+            let (pixels, tail) = plane[..n].as_chunks_mut::<32>();
+            let (weights, rem) = alpha[..n].as_chunks::<32>();
+            for (out, a) in pixels.iter_mut().zip(weights) {
+                let p = u8x32::load_array_ref(s, out).bitcast::<u16x16<S>>();
+                let a = u8x32::load_array_ref(s, a).bitcast::<u16x16<S>>();
+                let round = |product: u16x16<S>| {
+                    let (lo, hi) = (product + 128).widening_mul(257);
+                    (lo >> 16).narrow(hi >> 16)
+                };
+                let even = round((p & 255) * (a & 255));
+                let odd = round((p >> 8) * (a >> 8));
+                (even | (odd << 8)).bitcast::<u8x32<S>>().store_slice(out);
+            }
+            crate::dsp::yuv::multiply_row(tail, rem, false);
+        },
+    );
+}
+
+pub fn argb_to_uv<S: Backend>(
+    u: &mut [u8],
+    v: &mut [u8],
+    argb: &[u8],
+    stride: usize,
+    n: usize,
+    weight_alpha: bool,
+) {
+    use fearless_simd::{u32x8, u8x32};
+    let s = S::detected();
+    s.vectorize(
+        #[inline(always)]
+        || {
+            let full = n / 16;
+            for (i, (up, vp)) in u[..8 * full]
+                .as_chunks_mut::<8>()
+                .0
+                .iter_mut()
+                .zip(v[..8 * full].as_chunks_mut::<8>().0)
+                .enumerate()
+            {
+                let pos = 64 * i;
+                let top = &argb[pos..pos + 64];
+                let bottom = &argb[pos + stride..pos + stride + 64];
+                let load = |r: &[u8]| u8x32::from_slice(s, r).bitcast::<u32x8<S>>();
+                let top0 = load(&top[..32]);
+                let top1 = load(&top[32..]);
+                let bot0 = load(&bottom[..32]);
+                let bot1 = load(&bottom[32..]);
+                // A flat 2×16 block needs one chroma calculation. Keep the
+                // alpha-weighted rounding even when every pixel is identical.
+                let first = u32x8::splat(s, top0.to_array()[0]);
+                if ((top0 ^ first) | (top1 ^ first) | (bot0 ^ first) | (bot1 ^ first))
+                    .simd_eq(0)
+                    .all_true()
+                {
+                    crate::dsp::yuv::argb_to_uv(
+                        &mut up[..1],
+                        &mut vp[..1],
+                        &top[..8],
+                        0,
+                        2,
+                        weight_alpha,
+                    );
+                    *up = [up[0]; 8];
+                    *vp = [vp[0]; 8];
+                    continue;
+                }
+                crate::dsp::yuv::argb_to_uv(
+                    up,
+                    vp,
+                    &argb[pos..],
+                    stride,
+                    16,
+                    weight_alpha,
+                );
+            }
+            if !n.is_multiple_of(16) {
+                crate::dsp::yuv::argb_to_uv(
+                    &mut u[8 * full..],
+                    &mut v[8 * full..],
+                    &argb[64 * full..],
+                    stride,
+                    n % 16,
+                    weight_alpha,
+                );
+            }
+        },
+    );
+}
+
 pub fn premultiply_packed<S: Backend, const FIRST: bool>(row: &mut [u8]) {
     use fearless_simd::{u32x8, u8x32};
     let s = S::detected();

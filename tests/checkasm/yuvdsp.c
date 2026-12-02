@@ -273,13 +273,18 @@ static void check_argb_to_uv(WPDYUVDSP *dsp) {
             const int n = row_lengths[i];
 
             for (int weight = 0; weight < 2; weight++)
-                for (int alpha = 0; alpha < 3; alpha++)
+                for (int alpha = 0; alpha < 4; alpha++)
                     for (int pair = 0; pair < 2; pair++) {
                         const ptrdiff_t stride = pair ? 4 * MAX_PIXELS : 0;
                         const int       uv     = (n + 1) / 2;
 
                         for (int x = 0; x < 8 * MAX_PIXELS; x++)
                             argb[x] = (uint8_t)rnd();
+                        if (alpha == 2) {
+                            const uint32_t pixel = rnd();
+                            for (int x = 0; x < 8 * MAX_PIXELS; x += 4)
+                                WPD_WN32A(argb + x, pixel);
+                        }
                         if (alpha < 2)
                             for (int x = 0; x < 8 * MAX_PIXELS; x += 4)
                                 argb[x] = alpha ? 0xff : 0;
@@ -371,7 +376,16 @@ static void check_multiply_row(WPDYUVDSP *dsp) {
     declare_func(void, uint8_t *, const uint8_t *, int);
 
     if (check_func(dsp->multiply_row, "multiply_row")) {
-        /* Every (value, alpha) pair fits in one 256-wide sweep. */
+        for (int a = 0; a < 256; a++) {
+            memset(alpha, a, 256);
+            for (int x = 0; x < 256; x++) row0[x] = row1[x] = (uint8_t)x;
+            call_ref(row0, alpha, 256);
+            call_new(row1, alpha, 256);
+            if (memcmp(row0, row1, 256))
+                fail();
+        }
+
+        /* Exercise tails and preserve the guard for every alpha. */
         for (int a = 0; a < 256; a++) {
             const int n =
                 row_lengths[a % (sizeof(row_lengths) / sizeof(*row_lengths))];

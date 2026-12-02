@@ -344,7 +344,7 @@ unsafe extern "C" fn premultiply_row_c<B: k::YuvOps>(
     B::premultiply_packed(row, alpha_first != 0);
 }
 
-unsafe extern "C" fn multiply_row_c<B: Platform>(
+unsafe extern "C" fn multiply_row_c<B: k::YuvOps>(
     plane: *mut u8,
     alpha: *const u8,
     n: c_int,
@@ -356,16 +356,11 @@ unsafe extern "C" fn multiply_row_c<B: Platform>(
     // SAFETY: the caller (checkasm) passes `plane` writable and `alpha`
     // readable for `n` bytes each, not overlapping.
     unsafe {
-        B::run(
-            #[inline(always)]
-            || {
-                k::multiply_row(
-                    slice::from_raw_parts_mut(plane, n),
-                    slice::from_raw_parts(alpha, n),
-                    false,
-                )
-            },
-        )
+        B::multiply_plane(
+            slice::from_raw_parts_mut(plane, n),
+            slice::from_raw_parts(alpha, n),
+            false,
+        );
     }
 }
 
@@ -411,7 +406,7 @@ unsafe extern "C" fn argb_to_yuv444_c<B: Platform>(
     }
 }
 
-unsafe extern "C" fn argb_to_uv_c<B: Platform>(
+unsafe extern "C" fn argb_to_uv_c<B: k::YuvOps>(
     u: *mut u8,
     v: *mut u8,
     argb: *const u8,
@@ -431,19 +426,14 @@ unsafe extern "C" fn argb_to_uv_c<B: Platform>(
     // `ceil(n / 2)` bytes each and `argb` readable for two rows of `n` pixels
     // `argb_stride` bytes apart (`4 * n + stride`), all three disjoint.
     unsafe {
-        B::run(
-            #[inline(always)]
-            || {
-                k::argb_to_uv(
-                    slice::from_raw_parts_mut(u, chroma),
-                    slice::from_raw_parts_mut(v, chroma),
-                    slice::from_raw_parts(argb, 4 * n + stride),
-                    stride,
-                    n,
-                    weight_alpha != 0,
-                )
-            },
-        )
+        B::argb_to_uv(
+            slice::from_raw_parts_mut(u, chroma),
+            slice::from_raw_parts_mut(v, chroma),
+            slice::from_raw_parts(argb, 4 * n + stride),
+            stride,
+            n,
+            weight_alpha != 0,
+        );
     }
 }
 

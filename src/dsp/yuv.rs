@@ -561,15 +561,49 @@ fn gamma_to_linear(v: u8) -> u32 {
     GAMMA_TO_LINEAR[v as usize] as u32
 }
 
+// The converter sums four 12-bit linear samples (two for an odd column).
+// Cache the exact interpolated result for each possible sum.
+static GAMMA_SUM: [u16; 4 * 4095 + 1] = {
+    let mut out = [0; 4 * 4095 + 1];
+    let mut i = 0;
+    while i < out.len() {
+        let pos = i >> (GAMMA_TAB_FIX + 2);
+        let x = i as i32 & ((GAMMA_TAB_SCALE << 2) - 1);
+        let y = LINEAR_TO_GAMMA[pos + 1] as i32 * x
+            + LINEAR_TO_GAMMA[pos] as i32 * ((GAMMA_TAB_SCALE << 2) - x);
+        out[i] = ((y + GAMMA_TAB_ROUNDER) >> GAMMA_TAB_FIX) as u16;
+        i += 1;
+    }
+    out
+};
+
+// Reuse the alpha-weighted gamma value for all three components.
+static WEIGHTED_GAMMA: [[u32; 256]; 256] = {
+    let mut rows = [[0; 256]; 256];
+    let mut a = 0;
+    while a < 256 {
+        let mut c = 0;
+        while c < 256 {
+            rows[a][c] = a as u32 * GAMMA_TO_LINEAR[c] as u32;
+            c += 1;
+        }
+        a += 1;
+    }
+    rows
+};
+const CHROMA_ALPHA_RECIP: [u32; 1021] = {
+    let mut out = [0; 1021];
+    let mut i = 1;
+    while i < out.len() {
+        out[i] = (1 << ALPHA_FIX) / i as u32;
+        i += 1;
+    }
+    out
+};
+
 #[inline(always)]
 fn linear_to_gamma(base_value: u32, shift: u32) -> i32 {
-    let v = base_value << shift;
-    let pos = (v >> (GAMMA_TAB_FIX + 2)) as usize;
-    let x = (v & ((GAMMA_TAB_SCALE << 2) as u32 - 1)) as i32;
-    let tab = &LINEAR_TO_GAMMA[pos..pos + 2];
-    let y = tab[1] as i32 * x + tab[0] as i32 * ((GAMMA_TAB_SCALE << 2) - x);
-
-    (y + GAMMA_TAB_ROUNDER) >> GAMMA_TAB_FIX
+    GAMMA_SUM[(base_value << shift) as usize] as i32
 }
 
 const YUV_FIX: u32 = 16;
@@ -624,17 +658,6 @@ pub fn argb_to_yuv444(y: &mut [u8], u: &mut [u8], v: &mut [u8], argb: &[u8]) {
 }
 
 #[inline(always)]
-fn sum4(argb: &[u8], c: usize, j: usize, stride: usize) -> i32 {
-    linear_to_gamma(
-        gamma_to_linear(argb[j + c])
-            + gamma_to_linear(argb[j + c + 4])
-            + gamma_to_linear(argb[j + c + stride])
-            + gamma_to_linear(argb[j + c + stride + 4]),
-        0,
-    )
-}
-
-#[inline(always)]
 fn sum2(argb: &[u8], c: usize, j: usize, stride: usize) -> i32 {
     linear_to_gamma(
         gamma_to_linear(argb[j + c]) + gamma_to_linear(argb[j + c + stride]),
@@ -655,7 +678,7 @@ fn sum_weighted(
         + argb[j + step] as u32 * gamma_to_linear(argb[j + c + step])
         + argb[j + stride] as u32 * gamma_to_linear(argb[j + c + stride])
         + argb[j + stride + step] as u32 * gamma_to_linear(argb[j + c + stride + step]);
-    let inv = (1u32 << ALPHA_FIX) / total_a;
+    let inv = CHROMA_ALPHA_RECIP[total_a as usize];
 
     linear_to_gamma(sum.wrapping_mul(inv) >> (ALPHA_FIX - 2), 0)
 }
@@ -671,28 +694,51 @@ pub fn argb_to_uv(
 ) {
     let pairs = num_pixels >> 1;
 
-    for i in 0..pairs {
-        let j = 8 * i;
-        let total_a = argb[j] as u32
-            + argb[j + 4] as u32
-            + argb[j + stride] as u32
-            + argb[j + stride + 4] as u32;
-        let (r, g, b) = if !weight_alpha || total_a == 4 * 0xff || total_a == 0 {
-            (
-                sum4(argb, 1, j, stride),
-                sum4(argb, 2, j, stride),
-                sum4(argb, 3, j, stride),
-            )
+    if num_pixels == 0 {
+        return;
+    }
+    let top = &argb[..pairs * 8];
+    let bottom = &argb[stride..stride + pairs * 8];
+    for ((up, vp), (top, bot)) in u[..pairs]
+        .iter_mut()
+        .zip(&mut v[..pairs])
+        .zip(top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0))
+    {
+        let weights = [top[0], top[4], bot[0], bot[4]].map(u32::from);
+        let total = weights.iter().sum::<u32>();
+        let [r, g, b] = if weight_alpha && total != 0 && total != 1020 {
+            let [a, b, c, d] = weights.map(|a| &WEIGHTED_GAMMA[a as usize]);
+            let inv = CHROMA_ALPHA_RECIP[total as usize];
+            [1, 2, 3].map(|i| {
+                let linear = a[top[i] as usize]
+                    + b[top[4 + i] as usize]
+                    + c[bot[i] as usize]
+                    + d[bot[4 + i] as usize];
+                linear_to_gamma((linear * inv) >> 17, 0)
+            })
         } else {
-            (
-                sum_weighted(argb, 1, j, total_a, 4, stride),
-                sum_weighted(argb, 2, j, total_a, 4, stride),
-                sum_weighted(argb, 3, j, total_a, 4, stride),
-            )
+            [1, 2, 3].map(|i| {
+                linear_to_gamma(
+                    [top[i], top[4 + i], bot[i], bot[4 + i]]
+                        .map(gamma_to_linear)
+                        .iter()
+                        .sum(),
+                    0,
+                )
+            })
         };
-
-        u[i] = rgb_to_u(r, g, b) as u8;
-        v[i] = rgb_to_v(r, g, b) as u8;
+        // The rounding bias makes the low word positive for every RGB input,
+        // so the two fixed-point chroma sums can share one multiply per channel.
+        const fn uv(u: i64, v: i64) -> i64 {
+            (v << 32) + u
+        }
+        let bias = (1 << 17) + (128 << 18);
+        let both = uv(bias, bias)
+            + i64::from(r) * uv(-9719, 28800)
+            + i64::from(g) * uv(-19081, -24116)
+            + i64::from(b) * uv(28800, -4684);
+        *up = (both >> 18) as u8;
+        *vp = (both >> 50) as u8;
     }
     if num_pixels & 1 != 0 {
         let j = 8 * pairs;
@@ -815,6 +861,19 @@ pub struct YuvDsp {
 
 pub trait YuvOps: super::Platform {
     const BLOCK_OVERLAP: bool = false;
+    fn argb_to_uv(
+        u: &mut [u8],
+        v: &mut [u8],
+        argb: &[u8],
+        stride: usize,
+        n: usize,
+        weight_alpha: bool,
+    ) {
+        argb_to_uv(u, v, argb, stride, n, weight_alpha);
+    }
+    fn multiply_plane(plane: &mut [u8], alpha: &[u8], inverse: bool) {
+        multiply_row(plane, alpha, inverse);
+    }
     fn pack_4444<const SWAP: bool>(dst: &mut [u8], src: &[u8]) {
         if SWAP {
             pack_bgra4444(dst, src);
@@ -907,6 +966,26 @@ impl YuvOps for super::Scalar {
 #[cfg(feature = "asm")]
 impl<S: crate::simd::Backend> YuvOps for S {
     const BLOCK_OVERLAP: bool = true;
+    fn argb_to_uv(
+        u: &mut [u8],
+        v: &mut [u8],
+        argb: &[u8],
+        stride: usize,
+        n: usize,
+        weight_alpha: bool,
+    ) {
+        crate::simd::yuv::argb_to_uv::<S>(u, v, argb, stride, n, weight_alpha);
+    }
+    fn multiply_plane(plane: &mut [u8], alpha: &[u8], inverse: bool) {
+        if inverse {
+            <S as super::Platform>::run(
+                #[inline(always)]
+                || multiply_row(plane, alpha, true),
+            );
+        } else {
+            crate::simd::yuv::multiply_plane::<S>(plane, alpha);
+        }
+    }
     fn pack_4444<const SWAP: bool>(dst: &mut [u8], src: &[u8]) {
         crate::simd::yuv::pack_4444::<S, SWAP>(dst, src);
     }
@@ -1027,19 +1106,11 @@ impl YuvDsp {
             premultiply_row: B::premultiply_packed,
             premultiply_row_4444: B::premultiply_4444::<false>,
             premultiply_row_4444_swap: B::premultiply_4444::<true>,
-            multiply_row: kernel!(multiply_row, plane, alpha, inverse),
+            multiply_row: B::multiply_plane,
             premultiply_argb_row: B::premultiply_argb,
             argb_to_y: kernel!(argb_to_y, y, argb),
             argb_to_yuv444: kernel!(argb_to_yuv444, y, u, v, argb),
-            argb_to_uv: kernel!(
-                argb_to_uv,
-                u,
-                v,
-                argb,
-                stride,
-                num_pixels,
-                weight_alpha
-            ),
+            argb_to_uv: B::argb_to_uv,
         }
     }
 
