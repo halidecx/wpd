@@ -816,6 +816,52 @@ fn premultiply_row_4444_swapped(row: &mut [u8]) {
 
 pub trait YuvOps: super::Platform {
     const BLOCK_OVERLAP: bool = false;
+    fn horizontal<const N: usize>(
+        dst: &mut [i16],
+        src: &[u8],
+        _: &[i16; N],
+        scalar: ChromaHorizontalFn,
+    ) {
+        scalar(dst, src)
+    }
+    fn convolution<const N: usize, const L: usize>(
+        dst: &mut [u8],
+        y: &[u8],
+        u: &[&[i16]; N],
+        v: &[&[i16]; N],
+        odd: bool,
+        _: &[i16; N],
+        scalar: ChromaRowFn<N>,
+    ) {
+        scalar(dst, y, u, v, odd)
+    }
+
+    fn fast<const L: usize>(
+        dst: &mut [u8],
+        y: &[u8],
+        u: &[&[i16]; 4],
+        v: &[&[i16]; 4],
+        odd: bool,
+    ) {
+        Self::convolution::<4, L>(
+            dst,
+            y,
+            u,
+            v,
+            odd,
+            &FAST_CHROMA,
+            fast_chroma_row::<L>,
+        );
+    }
+    fn lanczos<const L: usize>(
+        dst: &mut [u8],
+        y: &[u8],
+        u: &[&[i16]; 10],
+        v: &[&[i16]; 10],
+        odd: bool,
+    ) {
+        Self::convolution::<10, L>(dst, y, u, v, odd, &LANCZOS5, chroma_row::<L>);
+    }
     fn point<const L: usize, const SUB: usize>(
         dst: &mut [u8],
         y: &[u8],
@@ -846,6 +892,25 @@ impl YuvOps for super::Scalar {
 #[cfg(feature = "asm")]
 impl<S: crate::simd::Backend> YuvOps for S {
     const BLOCK_OVERLAP: bool = true;
+    fn horizontal<const N: usize>(
+        dst: &mut [i16],
+        src: &[u8],
+        c: &[i16; N],
+        scalar: ChromaHorizontalFn,
+    ) {
+        crate::simd::yuv::horizontal::<S, N>(dst, src, c, scalar)
+    }
+    fn convolution<const N: usize, const L: usize>(
+        dst: &mut [u8],
+        y: &[u8],
+        u: &[&[i16]; N],
+        v: &[&[i16]; N],
+        odd: bool,
+        c: &[i16; N],
+        scalar: ChromaRowFn<N>,
+    ) {
+        crate::simd::yuv::convolution::<S, N, L>(dst, y, u, v, odd, c, scalar)
+    }
     fn point<const L: usize, const SUB: usize>(
         dst: &mut [u8],
         y: &[u8],
@@ -876,21 +941,25 @@ impl YuvDsp {
 
     const fn table<B: YuvOps>() -> Self {
         YuvDsp {
-            fast_chroma_horizontal: kernel!(fast_chroma_horizontal, dst, src),
+            fast_chroma_horizontal: |dst, src| {
+                B::horizontal(dst, src, &FAST_CHROMA, fast_chroma_horizontal)
+            },
             fast_chroma_row: [
-                kernel!(fast_chroma_row::<LAYOUT_ARGB>, dst, y, u, v, odd),
-                kernel!(fast_chroma_row::<LAYOUT_RGBA>, dst, y, u, v, odd),
-                kernel!(fast_chroma_row::<LAYOUT_BGRA>, dst, y, u, v, odd),
-                kernel!(fast_chroma_row::<LAYOUT_RGB>, dst, y, u, v, odd),
-                kernel!(fast_chroma_row::<LAYOUT_BGR>, dst, y, u, v, odd),
+                B::fast::<LAYOUT_ARGB>,
+                B::fast::<LAYOUT_RGBA>,
+                B::fast::<LAYOUT_BGRA>,
+                B::fast::<LAYOUT_RGB>,
+                B::fast::<LAYOUT_BGR>,
             ],
-            chroma_horizontal: kernel!(chroma_horizontal, dst, src),
+            chroma_horizontal: |dst, src| {
+                B::horizontal(dst, src, &LANCZOS5, chroma_horizontal)
+            },
             chroma_row: [
-                kernel!(chroma_row::<LAYOUT_ARGB>, dst, y, u, v, odd),
-                kernel!(chroma_row::<LAYOUT_RGBA>, dst, y, u, v, odd),
-                kernel!(chroma_row::<LAYOUT_BGRA>, dst, y, u, v, odd),
-                kernel!(chroma_row::<LAYOUT_RGB>, dst, y, u, v, odd),
-                kernel!(chroma_row::<LAYOUT_BGR>, dst, y, u, v, odd),
+                B::lanczos::<LAYOUT_ARGB>,
+                B::lanczos::<LAYOUT_RGBA>,
+                B::lanczos::<LAYOUT_BGRA>,
+                B::lanczos::<LAYOUT_RGB>,
+                B::lanczos::<LAYOUT_BGR>,
             ],
             upsample_block: [
                 B::upsample::<LAYOUT_ARGB>,
@@ -1093,6 +1162,7 @@ mod tests {
 
     #[test]
     fn point_rows_stop_at_the_shortest_chroma_plane() {
+        crate::cpu::init();
         let dsp = YuvDsp::new();
         let samples = [128; 40];
         for (row, sub) in [

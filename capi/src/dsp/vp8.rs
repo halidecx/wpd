@@ -298,15 +298,10 @@ unsafe extern "C" fn idct_dc_add_c<B: FilterOps>(
     // positive `stride`, and `block` for 16 aligned, writable coefficients
     // outside them.
     unsafe {
-        B::run(
-            #[inline(always)]
-            || {
-                k::idct_dc_add(
-                    slice::from_raw_parts_mut(dst, 3 * s + 4),
-                    s,
-                    &mut *block.cast::<[i16; 16]>(),
-                )
-            },
+        B::dc(
+            slice::from_raw_parts_mut(dst, 3 * s + 4),
+            s,
+            &mut *block.cast::<[i16; 16]>(),
         )
     }
 }

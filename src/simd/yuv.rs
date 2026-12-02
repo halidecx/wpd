@@ -142,3 +142,145 @@ pub fn point<S: Backend, const L: usize, const SUB: usize>(
         },
     );
 }
+
+#[inline(always)]
+fn wide<S: Simd>(v: i16x8<S>) -> fearless_simd::i32x8<S> {
+    let (lo, hi) = v.widen();
+    lo.combine(hi)
+}
+
+pub fn horizontal<S: Backend, const N: usize>(
+    dst: &mut [i16],
+    src: &[u8],
+    coeffs: &[i16; N],
+    tail: crate::dsp::yuv::ChromaHorizontalFn,
+) {
+    use fearless_simd::i32x8;
+    let s = S::detected();
+    s.vectorize(
+        #[inline(always)]
+        move || {
+            let (blocks, rest) = dst.as_chunks_mut::<16>();
+            for (k, block) in blocks.iter_mut().enumerate() {
+                let row = &src[k * 8..][..8 + N];
+                let mut even = i32x8::splat(s, if N == 4 { -8192 } else { 128 });
+                let mut odd = even;
+                let mut prev = wide(samples(s, row).bitcast());
+                for i in 0..N {
+                    let next = wide(samples(s, &row[i + 1..]).bitcast());
+                    even += prev * i32::from(coeffs[N - i - 1]);
+                    odd += next * i32::from(coeffs[i]);
+                    prev = next;
+                }
+                if N == 10 {
+                    even >>= 8;
+                    odd >>= 8;
+                }
+                let (el, eh) = even.split();
+                let (ol, oh) = odd.split();
+                let (a, b) = el.narrow(eh).interleave(ol.narrow(oh));
+                a.store_slice(&mut block[..8]);
+                b.store_slice(&mut block[8..]);
+            }
+            tail(rest, &src[blocks.len() * 8..]);
+        },
+    );
+}
+
+#[inline(always)]
+fn filter<S: Simd, const N: usize>(
+    s: S,
+    rows: &[&[i16]; N],
+    c: &[i32; N],
+    x: usize,
+) -> fearless_simd::i32x8<S> {
+    let mut sum = fearless_simd::i32x8::splat(s, if N == 4 { 32 } else { 8192 });
+    for t in 0..N {
+        sum += wide(i16x8::from_slice(s, &rows[t][x..x + 8])) * c[t];
+    }
+    if N == 4 {
+        sum >> 6
+    } else {
+        (sum >> 14) - 8192
+    }
+}
+
+pub fn convolution<S: Backend, const N: usize, const L: usize>(
+    dst: &mut [u8],
+    y: &[u8],
+    u: &[&[i16]; N],
+    v: &[&[i16]; N],
+    odd: bool,
+    coeffs: &[i16; N],
+    tail: crate::dsp::yuv::ChromaRowFn<N>,
+) {
+    use fearless_simd::i32x8;
+    use zerocopy::IntoBytes;
+    let s = S::detected();
+    s.vectorize(
+        #[inline(always)]
+        move || {
+            let count = (dst.len() / bpp(L)).min(y.len());
+            let n = count / 8 * 8;
+            let c: [i32; N] = core::array::from_fn(|t| {
+                i32::from(coeffs[if odd { t } else { N - 1 - t }])
+            });
+            let u = u.map(|r| &r[..count]);
+            let v = v.map(|r| &r[..count]);
+            for x in (0..n).step_by(8) {
+                let u = filter(s, &u, &c, x);
+                let v = filter(s, &v, &c, x);
+                let yy = (wide(samples(s, &y[x..]).bitcast()) - 16) * (19077 * 64)
+                    + (1 << 19);
+                let clip = |v: i32x8<S>| (v >> 20).max(0).min(255);
+                let r = clip(yy + v * 26149);
+                let g = clip(yy - u * 6419 - v * 13320);
+                let b = clip(yy + u * 33050);
+                let out = &mut dst[x * bpp(L)..][..8 * bpp(L)];
+                if cfg!(target_endian = "little") && (bpp(L) == 4 || S::BYTE_SHUFFLE) {
+                    let packed = match L {
+                        0 => (b << 24) | (g << 16) | (r << 8) | 255,
+                        1 | 3 => r | (g << 8) | (b << 16) | (255u32 << 24) as i32,
+                        _ => b | (g << 8) | (r << 16) | (255u32 << 24) as i32,
+                    };
+                    if bpp(L) == 4 {
+                        out.copy_from_slice(packed.to_array().as_bytes());
+                    } else {
+                        let (lo, hi) = packed.split();
+                        let indices = u8x16::load_array(
+                            s,
+                            [0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 0, 0, 0, 0],
+                        );
+                        for (d, four) in
+                            out.as_chunks_mut::<12>().0.iter_mut().zip([lo, hi])
+                        {
+                            let rgb = four.bitcast::<u8x16<S>>().swizzle_dyn(indices);
+                            d.copy_from_slice(&rgb.to_array()[..12]);
+                        }
+                    }
+                } else {
+                    let (r, g, b) = (r.to_array(), g.to_array(), b.to_array());
+                    for (i, p) in out.chunks_exact_mut(bpp(L)).enumerate() {
+                        let (r, g, b) = (r[i] as u8, g[i] as u8, b[i] as u8);
+                        match L {
+                            0 => p.copy_from_slice(&[255, r, g, b]),
+                            1 => p.copy_from_slice(&[r, g, b, 255]),
+                            2 => p.copy_from_slice(&[b, g, r, 255]),
+                            3 => p.copy_from_slice(&[r, g, b]),
+                            _ => p.copy_from_slice(&[b, g, r]),
+                        }
+                    }
+                }
+            }
+            if n < count {
+                tail(
+                    &mut dst[n * bpp(L)..],
+                    &y[n..],
+                    &u.map(|r| &r[n..]),
+                    &v.map(|r| &r[n..]),
+                    odd,
+                );
+            }
+        },
+    );
+}

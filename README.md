@@ -26,8 +26,10 @@ meson compile -C build
 build/wpd [options] input.webp output.raw
 ```
 
-The default build uses `fearless_simd` for SIMD dispatch. The existing
-`-Denable_asm=false` option selects the scalar Rust kernels.
+The default build uses `fearless_simd` for SSE2 and AVX2 on x86 and NEON on
+AArch64. On 32-bit Arm it uses scalar kernels and preserves the ARMv6 and NEON
+inverse-transform rounding rules. The existing `-Denable_asm=false` option
+selects the scalar Rust kernels.
 
 For minimal binary and library sizes:
 

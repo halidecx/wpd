@@ -262,6 +262,27 @@ pub fn idct_dc_add(dst: &mut [u8], stride: usize, block: &mut [i16; 16]) {
 mod tests {
     use super::*;
 
+    #[cfg(all(feature = "asm", any(target_arch = "x86", target_arch = "x86_64")))]
+    #[test]
+    fn x86_dc_rounding_wraps_before_the_shift() {
+        if !std::arch::is_x86_feature_detected!("sse2") {
+            return;
+        }
+        let dsp = Vp8Dsp::table::<crate::simd::Sse2>();
+        for dc in [32763, 32764, 32765, 32766, 32767] {
+            let want = if dc == 32763 { 255 } else { 0 };
+            let mut block = [0; 16];
+            block[0] = dc;
+            let mut blocks = [block; 4];
+            let mut pixels = [128; 16];
+            (dsp.idct_dc_add)(&mut pixels, 0, 4, &mut block);
+            assert_eq!(pixels, [want; 16]);
+            let mut chroma = [128; 64];
+            (dsp.idct_dc_add4uv)(&mut chroma, 0, 8, &mut blocks);
+            assert_eq!(chroma, [want; 64]);
+        }
+    }
+
     #[test]
     fn dc_wht_preserves_ac_coefficients_for_every_dc_value() {
         for coefficient in i16::MIN..=i16::MAX {
@@ -395,6 +416,9 @@ pub struct Vp8Dsp {
 }
 
 pub trait FilterOps: super::Platform {
+    fn dc(dst: &mut [u8], stride: usize, block: &mut [i16; 16]) {
+        idct_dc_add(dst, stride, block);
+    }
     fn dc_four<const UV: bool>(p: &mut [u8], s: usize, block: &mut [[i16; 16]; 4]) {
         for (i, b) in block.iter_mut().enumerate() {
             let offset = if UV {
@@ -402,7 +426,7 @@ pub trait FilterOps: super::Platform {
             } else {
                 4 * i
             };
-            idct_dc_add(&mut p[offset..], s, b);
+            Self::dc(&mut p[offset..], s, b);
         }
     }
     fn transform(dst: &mut [u8], stride: usize, block: &mut [i16; 16]) {
@@ -454,10 +478,7 @@ fn idct_dc_add_c<B: FilterOps>(
     s: usize,
     block: &mut [i16; 16],
 ) {
-    B::run(
-        #[inline(always)]
-        move || idct_dc_add(&mut p[o..], s, block),
-    );
+    B::dc(&mut p[o..], s, block);
 }
 
 fn idct_dc_add4y_c<B: FilterOps>(

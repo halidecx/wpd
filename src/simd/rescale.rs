@@ -1,7 +1,7 @@
 //! Four-channel horizontal resampling and fixed-point vertical filtering.
 
 use fearless_simd::prelude::*;
-use fearless_simd::u32x4;
+use fearless_simd::{u32x4, u32x8, u64x4};
 
 use crate::cpu::CpuFlags;
 use crate::dsp::rescale::{
@@ -76,11 +76,57 @@ pub fn import_row_shrink<S: Backend>(dst: &mut [u32], src: &[u8], p: Import) {
     );
 }
 
+// Even and odd channels stay in place in their 64-bit product lanes.
 #[inline(always)]
-fn bytes<S: Simd>(v: u32x4<S>) -> [u8; 4] {
-    v.min(255).to_array().map(|x| x as u8)
+fn products<S: Simd>(v: u32x8<S>, weight: u32) -> [u64x4<S>; 2] {
+    let v = v.bitcast::<u64x4<S>>();
+    [
+        (v & u64::from(u32::MAX)) * u64::from(weight),
+        (v >> 32) * u64::from(weight),
+    ]
+}
+#[inline(always)]
+fn high<S: Simd>([a, b]: [u64x4<S>; 2], round: u64) -> u32x8<S> {
+    (((a + round) >> 32) | ((b + round) & (u64::MAX << 32))).bitcast()
+}
+#[inline(always)]
+fn bytes<S: Simd>(a: u32x8<S>, b: u32x8<S>) -> [u8; 16] {
+    let (al, ah) = a.min(255).split();
+    let (bl, bh) = b.min(255).split();
+    al.narrow(ah).narrow(bl.narrow(bh)).to_array()
 }
 
+#[inline(always)]
+fn expand_half<S: Simd>(
+    s: S,
+    f: &[u32; 16],
+    i: &[u32; 16],
+    x: usize,
+    a: u32,
+    b: u32,
+    scale: u32,
+) -> u32x8<S> {
+    let [fe, fo] = products(u32x8::from_slice(s, &f[x..x + 8]), a);
+    let [ie, io] = products(u32x8::from_slice(s, &i[x..x + 8]), b);
+    high(products(high([fe + ie, fo + io], ROUNDER), scale), ROUNDER)
+}
+#[inline(always)]
+fn shrink_half<S: Simd>(
+    s: S,
+    f: &[u32; 16],
+    i: &mut [u32; 16],
+    x: usize,
+    yscale: u32,
+    scale: u32,
+) -> u32x8<S> {
+    let frac = high(products(u32x8::from_slice(s, &f[x..x + 8]), yscale), 0);
+    let result = high(
+        products(u32x8::from_slice(s, &i[x..x + 8]) - frac, scale),
+        ROUNDER,
+    );
+    frac.store_slice(&mut i[x..x + 8]);
+    result
+}
 pub fn export_row_expand<S: Backend>(
     dst: &mut [u8],
     irow: &[u32],
@@ -91,27 +137,26 @@ pub fn export_row_expand<S: Backend>(
     s.vectorize(
         #[inline(always)]
         move || {
-            let n = dst.len() / 4 * 4;
-            let (out, tail) = dst.split_at_mut(n);
-            let blocks = out.as_chunks_mut::<4>().0;
-            let frow4 = frow[..n].as_chunks::<4>().0;
+            let (blocks, tail) = dst.as_chunks_mut::<16>();
+            let n = blocks.len() * 16;
+            let fr = frow[..n].as_chunks::<16>().0;
+            let scale = |f: u32x8<S>| high(products(f, p.fy_scale), ROUNDER);
             if let Some((a, b)) = p.blend() {
-                let irow4 = irow[..n].as_chunks::<4>().0;
-                for ((dst, f), i) in blocks.iter_mut().zip(frow4).zip(irow4) {
-                    let (flo, fhi) = u32x4::load_array_ref(s, f).widening_mul(a);
-                    let (ilo, ihi) = u32x4::load_array_ref(s, i).widening_mul(b);
-                    let val = ((flo + ilo + ROUNDER) >> 32)
-                        .narrow((fhi + ihi + ROUNDER) >> 32);
-                    *dst = bytes(mul_fix(val, p.fy_scale, ROUNDER));
+                for ((out, f), i) in
+                    blocks.iter_mut().zip(fr).zip(irow[..n].as_chunks::<16>().0)
+                {
+                    *out = bytes(
+                        expand_half(s, f, i, 0, a, b, p.fy_scale),
+                        expand_half(s, f, i, 8, a, b, p.fy_scale),
+                    );
                 }
                 scalar::export_row_expand(tail, &irow[n..], &frow[n..], p);
             } else {
-                for (dst, f) in blocks.iter_mut().zip(frow4) {
-                    *dst = bytes(mul_fix(
-                        u32x4::load_array_ref(s, f),
-                        p.fy_scale,
-                        ROUNDER,
-                    ));
+                for (out, f) in blocks.iter_mut().zip(fr) {
+                    *out = bytes(
+                        scale(u32x8::from_slice(s, &f[..8])),
+                        scale(u32x8::from_slice(s, &f[8..])),
+                    );
                 }
                 scalar::export_row_expand(tail, &[], &frow[n..], p);
             }
@@ -129,36 +174,29 @@ pub fn export_row_shrink<S: Backend>(
     s.vectorize(
         #[inline(always)]
         move || {
-            let n = dst.len() / 4 * 4;
-            let (out, tail) = dst.split_at_mut(n);
-            let (acc, acc_tail) = irow.split_at_mut(n);
-            let blocks = out
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(acc.as_chunks_mut::<4>().0);
+            let (blocks, tail) = dst.as_chunks_mut::<16>();
+            let n = blocks.len() * 16;
+            let (acc, rest) = irow.split_at_mut(n);
+            let blocks = blocks.iter_mut().zip(acc.as_chunks_mut::<16>().0);
+            let scale = |x| high(products(x, p.fxy_scale), ROUNDER);
             let yscale = p.yscale();
             if yscale == 0 {
-                for (dst, i) in blocks {
-                    *dst = bytes(mul_fix(
-                        u32x4::load_array_ref(s, i),
-                        p.fxy_scale,
-                        ROUNDER,
-                    ));
-                    *i = [0; 4];
+                for (out, i) in blocks {
+                    *out = bytes(
+                        scale(u32x8::from_slice(s, &i[..8])),
+                        scale(u32x8::from_slice(s, &i[8..])),
+                    );
+                    i.fill(0);
                 }
-                scalar::export_row_shrink(tail, acc_tail, &[], p);
+                scalar::export_row_shrink(tail, rest, &[], p);
             } else {
-                for ((dst, i), f) in blocks.zip(frow[..n].as_chunks::<4>().0) {
-                    let fract = mul_fix(u32x4::load_array_ref(s, f), yscale, 0);
-                    *dst = bytes(mul_fix(
-                        u32x4::load_array_ref(s, i) - fract,
-                        p.fxy_scale,
-                        ROUNDER,
-                    ));
-                    fract.store_slice(i);
+                for ((out, i), f) in blocks.zip(frow[..n].as_chunks::<16>().0) {
+                    *out = bytes(
+                        shrink_half(s, f, i, 0, yscale, p.fxy_scale),
+                        shrink_half(s, f, i, 8, yscale, p.fxy_scale),
+                    );
                 }
-                scalar::export_row_shrink(tail, acc_tail, &frow[n..], p);
+                scalar::export_row_shrink(tail, rest, &frow[n..], p);
             }
         },
     );
