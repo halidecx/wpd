@@ -643,16 +643,31 @@ static void check_premultiply_regimes(WPDYUVDSP *dsp) {
     }
 }
 
-static void check_premultiply_argb_regimes(WPDYUVDSP *dsp) {
+static void check_premultiply_argb_regimes(multiply_argb_row_func func,
+                                           const char            *name) {
     LOCAL_ALIGNED_16(uint8_t, row0, [4 * MAX_PIXELS]);
     LOCAL_ALIGNED_16(uint8_t, row1, [4 * MAX_PIXELS]);
     static const char *names[] = {"random", "opaque", "clear", "binary"};
     declare_func(void, uint8_t *, int);
 
+    if (check_func(func, "%s_all_values", name)) {
+        uint8_t ref[4 * 257], opt[4 * 257];
+        for (int a = 0; a < 256; a++) {
+            for (int x = 0; x < 257; x++) {
+                ref[4 * x + 0] = (uint8_t)a;
+                ref[4 * x + 1] = (uint8_t)x;
+                ref[4 * x + 2] = (uint8_t)(255 - x);
+                ref[4 * x + 3] = (uint8_t)(x + a);
+            }
+            memcpy(opt, ref, sizeof(ref));
+            call_ref(ref, 257);
+            call_new(opt, 257);
+            if (memcmp(opt, ref, sizeof(ref)))
+                fail();
+        }
+    }
     for (int regime = 0; regime < 4; regime++) {
-        if (check_func(dsp->premultiply_argb_row,
-                       "premultiply_argb_row_%s",
-                       names[regime])) {
+        if (check_func(func, "%s_%s", name, names[regime])) {
             for (int x = 0; x < 4 * MAX_PIXELS; x++) row0[x] = (uint8_t)rnd();
             for (int x = 0; x < 4 * MAX_PIXELS; x += 4) {
                 if (regime == 1)
@@ -806,7 +821,10 @@ void checkasm_check_yuvdsp(void) {
     report("premultiply_row");
     check_multiply_row(&dsp);
     check_premultiply_argb_row(&dsp);
-    check_premultiply_argb_regimes(&dsp);
+    check_premultiply_argb_regimes(dsp.premultiply_argb_row,
+                                   "premultiply_argb_row");
+    check_premultiply_argb_regimes(dsp.unpremultiply_argb_row,
+                                   "unpremultiply_argb_row");
     report("multiply_row");
     check_argb_to_y(&dsp);
     report("argb_to_y");

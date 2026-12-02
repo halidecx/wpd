@@ -283,6 +283,24 @@ mod tests {
         }
     }
 
+    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    #[test]
+    fn full_wht_matches_the_x86_dispatch_width() {
+        use crate::cpu::CpuFlags;
+        for (flags, expected) in [
+            (CpuFlags::SSE2, 5000),
+            (CpuFlags::SSE2.union(CpuFlags::SSSE3), 5000),
+            (CpuFlags::SSE2.union(CpuFlags::SSE41), -3192),
+        ] {
+            let mut block = [[0; 16]; 16];
+            let mut dc = [0; 16];
+            dc[..2].fill(20000);
+            (Vp8Dsp::for_flags(flags).luma_dc_wht)(&mut block, &mut dc);
+            assert_eq!(block[0][0], expected);
+            assert_eq!(dc, [0; 16]);
+        }
+    }
+
     #[test]
     fn dc_wht_preserves_ac_coefficients_for_every_dc_value() {
         for coefficient in i16::MIN..=i16::MAX {
@@ -652,10 +670,16 @@ impl Vp8Dsp {
     }
 
     pub fn new() -> Self {
-        #[cfg(all(feature = "asm", target_arch = "arm"))]
+        #[cfg(feature = "asm")]
+        return Self::for_flags(crate::cpu::flags());
+        #[cfg(not(feature = "asm"))]
+        Self::scalar()
+    }
+    #[cfg(feature = "asm")]
+    fn for_flags(flags: crate::cpu::CpuFlags) -> Self {
+        #[cfg(target_arch = "arm")]
         {
             use crate::cpu::CpuFlags;
-            let flags = crate::cpu::flags();
             if flags.contains(CpuFlags::ARMV6) || flags.contains(CpuFlags::NEON) {
                 let mut dsp = Self::scalar();
                 dsp.idct_add = if flags.contains(CpuFlags::NEON) {
@@ -667,9 +691,13 @@ impl Vp8Dsp {
                 return dsp;
             }
         }
-        #[cfg(feature = "asm")]
-        if let Some(table) = crate::with_simd_backend!(crate::cpu::flags(), |S| {
+        if let Some(table) = crate::with_simd_backend!(flags, |S| {
             let mut table = Self::table::<S, <S as crate::simd::Backend>::Block>();
+            // The old x86 dispatch used a wide final WHT pass below SSE4.1.
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            if !flags.contains(crate::cpu::CpuFlags::SSE41) {
+                table.luma_dc_wht = luma_dc_wht;
+            }
             table.loop_filter16y = Some(crate::simd::vp8::luma::<S>);
             table.loop_filter8uv = Some(crate::simd::vp8::chroma::<S>);
             table

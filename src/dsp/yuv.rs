@@ -466,6 +466,15 @@ pub fn premultiply_row_4444(rgba4444: &mut [u8], swap: bool) {
 const MFIX: u32 = 24;
 const MHALF: u32 = 1 << (MFIX - 1);
 const KINV_255: u32 = (1 << MFIX) / 255;
+const INVERSE_ALPHA: [u32; 256] = {
+    let mut scales = [0; 256];
+    let mut a = 1;
+    while a < 256 {
+        scales[a] = (255 << MFIX) / a as u32;
+        a += 1;
+    }
+    scales
+};
 
 fn alpha_mult(x: u8, scale: u32) -> u8 {
     ((u32::from(x).wrapping_mul(scale).wrapping_add(MHALF)) >> MFIX) as u8
@@ -473,7 +482,7 @@ fn alpha_mult(x: u8, scale: u32) -> u8 {
 
 fn alpha_scale(a: u8, inverse: bool) -> u32 {
     if inverse {
-        (255 << MFIX) / u32::from(a)
+        INVERSE_ALPHA[usize::from(a)]
     } else {
         u32::from(a) * KINV_255
     }
@@ -816,6 +825,9 @@ fn premultiply_row_4444_swapped(row: &mut [u8]) {
 
 pub trait YuvOps: super::Platform {
     const BLOCK_OVERLAP: bool = false;
+    fn premultiply_argb(row: &mut [u8], inverse: bool) {
+        premultiply_argb_row(row, inverse);
+    }
     fn horizontal<const N: usize>(
         dst: &mut [i16],
         src: &[u8],
@@ -892,6 +904,9 @@ impl YuvOps for super::Scalar {
 #[cfg(feature = "asm")]
 impl<S: crate::simd::Backend> YuvOps for S {
     const BLOCK_OVERLAP: bool = true;
+    fn premultiply_argb(row: &mut [u8], inverse: bool) {
+        crate::simd::yuv::premultiply_argb::<S>(row, inverse);
+    }
     fn horizontal<const N: usize>(
         dst: &mut [i16],
         src: &[u8],
@@ -997,7 +1012,7 @@ impl YuvDsp {
             premultiply_row_4444: kernel!(premultiply_row_4444_plain, row),
             premultiply_row_4444_swap: kernel!(premultiply_row_4444_swapped, row),
             multiply_row: kernel!(multiply_row, plane, alpha, inverse),
-            premultiply_argb_row: kernel!(premultiply_argb_row, argb, inverse),
+            premultiply_argb_row: B::premultiply_argb,
             argb_to_y: kernel!(argb_to_y, y, argb),
             argb_to_yuv444: kernel!(argb_to_yuv444, y, u, v, argb),
             argb_to_uv: kernel!(

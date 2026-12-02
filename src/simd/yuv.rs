@@ -4,6 +4,55 @@ use fearless_simd::{i16x16, i16x8, prelude::*, u16x16, u16x8, u8x16};
 use crate::dsp::yuv::{bpp, UpsampleDst, UpsampleSrc, UPSAMPLE_BLOCK};
 use crate::simd::Backend;
 
+pub fn premultiply_argb<S: Backend>(row: &mut [u8], inverse: bool) {
+    use fearless_simd::{u32x8, u8x32};
+    let s = S::detected();
+    s.vectorize(
+        #[inline(always)]
+        move || {
+            if cfg!(target_endian = "big") {
+                return crate::dsp::yuv::premultiply_argb_row(row, inverse);
+            }
+            let (chunks, tail) = row.as_chunks_mut::<32>();
+            if inverse {
+                for bytes in chunks {
+                    let pixels = u8x32::load_array(s, *bytes).bitcast::<u32x8<S>>();
+                    let a = pixels & 255;
+                    if a.simd_eq(255).all_true() {
+                        continue;
+                    }
+                    // Binary alpha preserves opaque pixels and clears transparent ones.
+                    if (a.simd_eq(0) | a.simd_eq(255)).all_true() {
+                        *bytes = (pixels & (u32x8::splat(s, 0) - (a & 1)))
+                            .bitcast::<u8x32<S>>()
+                            .to_array();
+                    } else {
+                        crate::dsp::yuv::premultiply_argb_row(bytes, true);
+                    }
+                }
+                return crate::dsp::yuv::premultiply_argb_row(tail, true);
+            }
+            for bytes in chunks {
+                let pixels = u8x32::load_array(s, *bytes).bitcast::<u32x8<S>>();
+                let alpha = pixels & 255;
+                let weight = (alpha | (alpha << 16)).bitcast::<u16x16<S>>();
+                let words = pixels.bitcast::<u16x16<S>>();
+                // Rounded division by 255, exact for every byte product.
+                let scale = |x: u16x16<S>| {
+                    let t = x * weight + 128;
+                    (t + (t >> 8)) >> 8
+                };
+                let scaled = (scale(words & 255) | (scale(words >> 8) << 8))
+                    .bitcast::<u32x8<S>>();
+                *bytes = ((scaled & 0xffffff00) | alpha)
+                    .bitcast::<u8x32<S>>()
+                    .to_array();
+            }
+            crate::dsp::yuv::premultiply_argb_row(tail, false);
+        },
+    );
+}
+
 #[inline(always)]
 fn samples<S: Simd>(s: S, row: &[u8]) -> u16x8<S> {
     let bytes: &[u8; 8] = row.first_chunk().expect("eight chroma samples");

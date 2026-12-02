@@ -86,6 +86,7 @@ typedef struct WPDYUVDSP {
     argb_to_uv_func           argb_to_uv;
     multiply_row_func         multiply_row;
     multiply_argb_row_func    premultiply_argb_row;
+    multiply_argb_row_func    unpremultiply_argb_row;
     yuv_row_func              yuv444_row[WPD_LAYOUT_NB];
     yuv_row_func              yuv420_row[WPD_LAYOUT_NB];
     chroma_horizontal_func    chroma_horizontal;

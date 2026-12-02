@@ -20,6 +20,8 @@ static const struct {
                     {7, 9},
                     {8, 9},
                     {8, 64},
+                    {2, 257},
+                    {35, 512},
                     {9, 17},
                     {16, 80},
                     {31, 32},
@@ -30,6 +32,8 @@ static const struct {
 static const struct {
     int src_w, dst_w;
 } shrink_sizes[] = {{3, 1},
+                    {4, 1},
+                    {28, 7},
                     {5, 2},
                     {8, 3},
                     {9, 8},

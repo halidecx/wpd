@@ -194,6 +194,34 @@ impl<'a> Rescaler<'a> {
 
     pub fn export(&mut self, work: &mut [u32], dst: &mut PlaneMut<'_>) {
         let width = self.width();
+        // Equal source rows give the same vertical interpolation at every
+        // position between them. Export once and copy the active pixel span.
+        if self.y_expand && !self.wants_row() && self.y_accum + self.y_add <= 0 {
+            let (irow, frow) = self.rows(work);
+            if self.y_add == 0 || irow == frow {
+                let first = self.dst_y;
+                let p = ExportExpand {
+                    y_accum: 0,
+                    y_sub: self.y_sub as u32,
+                    fy_scale: self.fy_scale,
+                };
+                (self.dsp.export_row_expand)(
+                    dst.row_mut(first, 0, width),
+                    irow,
+                    frow,
+                    p,
+                );
+                self.dst_y += 1;
+                self.y_accum += self.y_add;
+                while !self.wants_row() {
+                    let (src, out) = dst.row_pair_mut(first, self.dst_y, 0, width);
+                    out.copy_from_slice(src);
+                    self.dst_y += 1;
+                    self.y_accum += self.y_add;
+                }
+                return;
+            }
+        }
 
         while !self.wants_row() {
             let out = dst.row_mut(self.dst_y, 0, width);
@@ -323,6 +351,24 @@ mod tests {
 
         premultiply_argb_row(&mut argb, false);
         assert_eq!(argb, [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn vertically_repeated_rows_preserve_pixels_and_padding() {
+        let dsp = RescaleDsp::scalar();
+        for height in [1, 3] {
+            let mut work = [0; 8];
+            let mut pixels = [0xa5; 8 * 17];
+            let mut dst = PlaneMut::borrowed(&mut pixels, 8);
+            let mut r = Rescaler::new(&dsp, &mut work, 4, height, 4, 17, 1);
+            for _ in 0..height {
+                r.import_row(&mut work, &[0, 11, 193, 255]);
+                r.export(&mut work, &mut dst);
+            }
+            for row in pixels.chunks_exact(8) {
+                assert_eq!(row, [0, 11, 193, 255, 0xa5, 0xa5, 0xa5, 0xa5]);
+            }
+        }
     }
 
     #[test]

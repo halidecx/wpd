@@ -71,6 +71,7 @@ pub struct WPDYUVDSP {
     pub argb_to_uv: ArgbToUvFn,
     pub multiply_row: MultiplyRowFn,
     pub premultiply_argb_row: MultiplyArgbFn,
+    pub unpremultiply_argb_row: MultiplyArgbFn,
     pub yuv444_row: [YuvRowFn; LAYOUT_NB],
     pub yuv420_row: [YuvRowFn; LAYOUT_NB],
     pub chroma_horizontal: ChromaHorizontalFn,
@@ -366,7 +367,10 @@ unsafe extern "C" fn multiply_row_c<B: Platform>(
     }
 }
 
-unsafe extern "C" fn premultiply_argb_row_c<B: Platform>(argb: *mut u8, n: c_int) {
+unsafe extern "C" fn premultiply_argb_row_c<B: k::YuvOps, const INVERSE: bool>(
+    argb: *mut u8,
+    n: c_int,
+) {
     let Some(n) = count(n) else {
         return;
     };
@@ -374,10 +378,7 @@ unsafe extern "C" fn premultiply_argb_row_c<B: Platform>(argb: *mut u8, n: c_int
     // pixels.
     let row = unsafe { slice::from_raw_parts_mut(argb, 4 * n) };
 
-    B::run(
-        #[inline(always)]
-        || k::premultiply_argb_row(row, false),
-    );
+    B::premultiply_argb(row, INVERSE);
 }
 
 unsafe extern "C" fn argb_to_yuv444_c<B: Platform>(
@@ -496,7 +497,8 @@ impl WPDYUVDSP {
             argb_to_yuv444: argb_to_yuv444_c::<B>,
             argb_to_uv: argb_to_uv_c::<B>,
             multiply_row: multiply_row_c::<B>,
-            premultiply_argb_row: premultiply_argb_row_c::<B>,
+            premultiply_argb_row: premultiply_argb_row_c::<B, false>,
+            unpremultiply_argb_row: premultiply_argb_row_c::<B, true>,
             yuv444_row: [
                 yuv444_row_argb_c::<B>,
                 yuv444_row_rgba_c::<B>,
