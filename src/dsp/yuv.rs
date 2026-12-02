@@ -815,6 +815,13 @@ pub struct YuvDsp {
 
 pub trait YuvOps: super::Platform {
     const BLOCK_OVERLAP: bool = false;
+    fn pack_4444<const SWAP: bool>(dst: &mut [u8], src: &[u8]) {
+        if SWAP {
+            pack_bgra4444(dst, src);
+        } else {
+            pack_rgba4444(dst, src);
+        }
+    }
     fn premultiply_packed(row: &mut [u8], first: bool) {
         premultiply_row(row, first);
     }
@@ -900,6 +907,9 @@ impl YuvOps for super::Scalar {
 #[cfg(feature = "asm")]
 impl<S: crate::simd::Backend> YuvOps for S {
     const BLOCK_OVERLAP: bool = true;
+    fn pack_4444<const SWAP: bool>(dst: &mut [u8], src: &[u8]) {
+        crate::simd::yuv::pack_4444::<S, SWAP>(dst, src);
+    }
     fn premultiply_packed(row: &mut [u8], first: bool) {
         if first {
             crate::simd::yuv::premultiply_packed::<S, true>(row);
@@ -1011,9 +1021,9 @@ impl YuvDsp {
             pack_rgb: kernel!(pack_rgb, dst, src),
             pack_bgr: kernel!(pack_bgr, dst, src),
             pack_rgb565: kernel!(pack_rgb565, dst, src),
-            pack_rgba4444: kernel!(pack_rgba4444, dst, src),
+            pack_rgba4444: B::pack_4444::<false>,
             pack_bgr565: kernel!(pack_bgr565, dst, src),
-            pack_bgra4444: kernel!(pack_bgra4444, dst, src),
+            pack_bgra4444: B::pack_4444::<true>,
             premultiply_row: B::premultiply_packed,
             premultiply_row_4444: B::premultiply_4444::<false>,
             premultiply_row_4444_swap: B::premultiply_4444::<true>,

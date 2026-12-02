@@ -299,8 +299,23 @@ row_tramp!(pack_rgb_c, pack_rgb, 3, 4);
 row_tramp!(pack_bgr_c, pack_bgr, 3, 4);
 row_tramp!(pack_rgb565_c, pack_rgb565, 2, 4);
 row_tramp!(pack_bgr565_c, pack_bgr565, 2, 4);
-row_tramp!(pack_rgba4444_c, pack_rgba4444, 2, 4);
-row_tramp!(pack_bgra4444_c, pack_bgra4444, 2, 4);
+unsafe extern "C" fn pack_4444_c<B: k::YuvOps, const SWAP: bool>(
+    dst: *mut u8,
+    src: *const u8,
+    n: c_int,
+) {
+    let Some(n) = count(n) else {
+        return;
+    };
+    // SAFETY: checkasm supplies separate rows with two output bytes and four
+    // readable source bytes per pixel.
+    unsafe {
+        B::pack_4444::<SWAP>(
+            slice::from_raw_parts_mut(dst, 2 * n),
+            slice::from_raw_parts(src, 4 * n),
+        );
+    }
+}
 row_tramp!(argb_to_y_c, argb_to_y, 1, 4);
 
 unsafe extern "C" fn premultiply_row_4444_c<B: k::YuvOps, const SWAP: bool>(
@@ -474,9 +489,9 @@ impl WPDYUVDSP {
             pack_rgb: pack_rgb_c::<B>,
             pack_bgr: pack_bgr_c::<B>,
             pack_rgb565: pack_rgb565_c::<B>,
-            pack_rgba4444: pack_rgba4444_c::<B>,
+            pack_rgba4444: pack_4444_c::<B, false>,
             pack_bgr565: pack_bgr565_c::<B>,
-            pack_bgra4444: pack_bgra4444_c::<B>,
+            pack_bgra4444: pack_4444_c::<B, true>,
             premultiply_row: premultiply_row_c::<B>,
             premultiply_row_4444: premultiply_row_4444_c::<B, false>,
             premultiply_row_4444_swap: premultiply_row_4444_c::<B, true>,

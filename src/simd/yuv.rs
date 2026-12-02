@@ -32,7 +32,35 @@ pub fn premultiply_packed<S: Backend, const FIRST: bool>(row: &mut [u8]) {
     s.vectorize(
         #[inline(always)]
         || {
-            let (blocks, tail) = row.as_chunks_mut::<32>();
+            let shift = if FIRST == cfg!(target_endian = "little") {
+                0
+            } else {
+                24
+            };
+            let (blocks, tail) = row.as_chunks_mut::<128>();
+            for block in blocks {
+                let pixels: &mut [[u8; 32]; 4] = zerocopy::transmute_mut!(block);
+                let words =
+                    pixels.map(|p| u8x32::load_array(s, p).bitcast::<u32x8<S>>());
+                let [a, b, c, d] = words.map(|p| (p >> shift) & 255);
+                if (a & b & c & d).simd_eq(255).all_true() {
+                    continue;
+                }
+                let binary = (((a + 1) | (b + 1) | (c + 1) | (d + 1)) & 254)
+                    .simd_eq(0)
+                    .all_true();
+                for (out, p) in pixels.iter_mut().zip(words) {
+                    let scaled = if binary {
+                        ((p >> shift) & 255)
+                            .simd_eq(255)
+                            .select(p, u32x8::splat(s, 0))
+                    } else {
+                        scale_channels::<S, 1, FIRST>(p)
+                    };
+                    scaled.bitcast::<u8x32<S>>().store_slice(out);
+                }
+            }
+            let (blocks, tail) = tail.as_chunks_mut::<32>();
             for block in blocks {
                 let pixels = u8x32::load_array_ref(s, block).bitcast::<u32x8<S>>();
                 scale_channels::<S, 1, FIRST>(pixels)
@@ -40,6 +68,48 @@ pub fn premultiply_packed<S: Backend, const FIRST: bool>(row: &mut [u8]) {
                     .store_slice(block);
             }
             crate::dsp::yuv::premultiply_row(tail, FIRST);
+        },
+    );
+}
+
+pub fn pack_4444<S: Backend, const SWAP: bool>(dst: &mut [u8], src: &[u8]) {
+    use fearless_simd::{u32x8, u8x32};
+    let s = S::detected();
+    s.vectorize(
+        #[inline(always)]
+        || {
+            let n = (dst.len() / 2).min(src.len() / 4) / 16;
+            let (head, tail) = src.split_at(n * 64);
+            let (out, rest) = dst.split_at_mut(n * 32);
+            for (d, chunk) in out
+                .as_chunks_mut::<32>()
+                .0
+                .iter_mut()
+                .zip(head.as_chunks::<64>().0)
+            {
+                let pack = |p: u8x32<S>| {
+                    let p = p.bitcast::<u32x8<S>>();
+                    // Pair the nibbles in memory order, RG and BA (or BA and RG).
+                    let rotate_right = SWAP != cfg!(target_endian = "little");
+                    let paired = if rotate_right {
+                        (p >> 8) | (p << 24)
+                    } else {
+                        (p << 8) | (p >> 24)
+                    };
+                    let words = paired.bitcast::<u16x16<S>>();
+                    if cfg!(target_endian = "little") {
+                        (words & 0xf0) | (words >> 12)
+                    } else {
+                        ((words >> 8) & 0xf0) | ((words >> 4) & 15)
+                    }
+                };
+                let halves: &[[u8; 32]; 2] = zerocopy::transmute_ref!(chunk);
+                let [a, b] = halves.map(|part| pack(u8x32::load_array(s, part)));
+                a.narrow(b).store_slice(d);
+            }
+            <crate::dsp::Scalar as crate::dsp::yuv::YuvOps>::pack_4444::<SWAP>(
+                rest, tail,
+            );
         },
     );
 }

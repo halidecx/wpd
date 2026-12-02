@@ -263,7 +263,9 @@ fn blend_groups<S: Simd, const PRE: bool>(s: S, dst: &mut [u8], src: &[u8]) {
         }
         let bottom = u8x32::load_array_ref(s, d).bitcast::<u32x8<S>>();
         let opaque = a.simd_eq(255);
-        if !PRE && (opaque | a.simd_eq(0)).all_true() {
+        // In premultiplied input, zero alpha can still carry nonzero colour.
+        let clear = if PRE { top.simd_eq(0) } else { a.simd_eq(0) };
+        if (opaque | clear).all_true() {
             opaque
                 .select(top, bottom)
                 .bitcast::<u8x32<S>>()
@@ -291,13 +293,12 @@ fn blend_groups<S: Simd, const PRE: bool>(s: S, dst: &mut [u8], src: &[u8]) {
         }
         let inv = u32x8::splat(s, 256) - a;
         let result = if PRE {
-            let mut result = u32x8::splat(s, 0);
-            for i in [0, 8, 16, 24] {
-                let x =
-                    (((top >> i) & 255) + ((((bottom >> i) & 255) * inv) >> 8)) & 255;
-                result |= x << i;
-            }
-            result
+            use fearless_simd::u16x16;
+            let weights = (inv | (inv << 16)).bitcast::<u16x16<S>>();
+            let bg = bottom.bitcast::<u16x16<S>>();
+            let lo = ((bg & 255) * weights) >> 8;
+            let hi = ((bg >> 8) * weights) & 0xff00;
+            (top.bitcast::<u8x32<S>>() + (lo | hi).bitcast::<u8x32<S>>()).bitcast()
         } else {
             let tmp = ((bottom & 255) * inv) >> 8;
             let alpha = a + tmp;
