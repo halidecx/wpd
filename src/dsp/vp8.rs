@@ -631,6 +631,21 @@ impl Vp8Dsp {
     }
 
     pub fn new() -> Self {
+        #[cfg(all(feature = "asm", target_arch = "arm"))]
+        {
+            use crate::cpu::CpuFlags;
+            let flags = crate::cpu::flags();
+            if flags.contains(CpuFlags::ARMV6) || flags.contains(CpuFlags::NEON) {
+                let mut dsp = Self::scalar();
+                dsp.idct_add = if flags.contains(CpuFlags::NEON) {
+                    crate::simd::vp8::arm_idct::<false>
+                } else {
+                    crate::simd::vp8::arm_idct::<true>
+                };
+                dsp.luma_dc_wht = <fearless_simd::Fallback as FilterOps>::wht;
+                return dsp;
+            }
+        }
         #[cfg(feature = "asm")]
         if let Some(table) = crate::with_simd_backend!(crate::cpu::flags(), |S| {
             let mut table = Self::table::<S>();

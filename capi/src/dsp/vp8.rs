@@ -329,7 +329,10 @@ unsafe extern "C" fn idct_dc_four<B: FilterOps, const UV: bool>(
     }
 }
 
-#[cfg(feature = "asm")]
+#[cfg(all(
+    feature = "asm",
+    any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+))]
 unsafe fn tile_plane<'a, const N: usize>(
     dst: *mut u8,
     stride: usize,
@@ -351,7 +354,10 @@ unsafe fn tile_plane<'a, const N: usize>(
         back,
     )
 }
-#[cfg(feature = "asm")]
+#[cfg(all(
+    feature = "asm",
+    any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+))]
 unsafe extern "C" fn tiled<S: wpd::simd::Backend>(
     dst: *mut u8,
     stride: isize,
@@ -365,7 +371,10 @@ unsafe extern "C" fn tiled<S: wpd::simd::Backend>(
     let (dst, o) = unsafe { tile_plane::<16>(dst, stride as usize, edges) };
     wpd::simd::vp8::luma::<S>(dst, o, stride as usize, e, be, i, h, edges as u32);
 }
-#[cfg(feature = "asm")]
+#[cfg(all(
+    feature = "asm",
+    any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+))]
 unsafe extern "C" fn tiled_uv<S: wpd::simd::Backend>(
     u: *mut u8,
     v: *mut u8,
@@ -395,6 +404,25 @@ unsafe extern "C" fn tiled_uv<S: wpd::simd::Backend>(
         h,
         edges as u32,
     );
+}
+
+#[cfg(all(feature = "asm", target_arch = "arm"))]
+unsafe extern "C" fn arm_idct<const ARMV6: bool>(
+    dst: *mut u8,
+    block: *mut i16,
+    stride: isize,
+) {
+    let s = stride as usize;
+    // SAFETY: checkasm supplies the entire writable 4x4 footprint and a
+    // disjoint writable array of sixteen coefficients.
+    unsafe {
+        wpd::simd::vp8::arm_idct::<ARMV6>(
+            slice::from_raw_parts_mut(dst, 3 * s + 4),
+            0,
+            s,
+            &mut *block.cast::<[i16; 16]>(),
+        );
+    }
 }
 
 /// Fills `*c` with the VP8 transform and loop filter kernels for the running
@@ -450,6 +478,21 @@ pub unsafe extern "C" fn ff_vp8dsp_init(c: *mut VP8DSPContext) {
     .unwrap_or_else(table::<Scalar>);
     #[cfg(not(feature = "asm"))]
     let table = table::<Scalar>();
+    #[cfg(all(feature = "asm", target_arch = "arm"))]
+    let table = {
+        use wpd::cpu::CpuFlags;
+        let flags = wpd::cpu::flags();
+        let mut table = table;
+        if flags.contains(CpuFlags::NEON) || flags.contains(CpuFlags::ARMV6) {
+            table.vp8_luma_dc_wht = luma_dc_wht_c::<wpd::simd::Fallback>;
+            table.vp8_idct_add = if flags.contains(CpuFlags::NEON) {
+                arm_idct::<false>
+            } else {
+                arm_idct::<true>
+            };
+        }
+        table
+    };
     // SAFETY: `c` is valid for a write of one `VP8DSPContext` per this
     // function's `# Safety` contract.
     unsafe { c.write(table) }

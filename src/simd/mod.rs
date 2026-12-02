@@ -79,21 +79,10 @@ macro_rules! with_simd_backend {
                 None
             }
         }
-        #[cfg(target_arch = "arm")]
-        {
-            let _ = level;
-            if flags.contains($crate::cpu::CpuFlags::NEON) {
-                type $s = $crate::simd::Fallback;
-                Some($body)
-            } else {
-                None
-            }
-        }
         #[cfg(not(any(
             target_arch = "x86",
             target_arch = "x86_64",
-            target_arch = "aarch64",
-            target_arch = "arm"
+            target_arch = "aarch64"
         )))]
         {
             let _ = (flags, level);
