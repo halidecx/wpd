@@ -1,0 +1,27 @@
+name: Measure PR 43 on AArch64
+on:
+  push:
+    branches: [bench/fearless-pr43]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Build both decoders with stable Rust
+        run: |
+          rustup update stable --no-self-update
+          rustc +stable -Vv
+          git worktree add --detach ../assembly 6fa9de2
+          cargo +stable build -p wpd-tool --release --locked
+          cd ../assembly
+          cargo +stable build -p wpd-tool --release --locked
+      - name: Compare output and median paired timings
+        run: |
+          git clone -q https://github.com/halidecx/wpd-test-data wpd-test-data
+          git -C wpd-test-data checkout -q 54b2d0e2876c4ca223e29a47c1871bad1ac6ad56
+          python3 .github/workflows/pr43_measure.py
