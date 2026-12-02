@@ -814,6 +814,7 @@ fn premultiply_row_4444_swapped(row: &mut [u8]) {
 }
 
 pub trait YuvOps: super::Platform {
+    const BLOCK_OVERLAP: bool = false;
     fn point<const L: usize, const SUB: usize>(
         dst: &mut [u8],
         y: &[u8],
@@ -843,6 +844,7 @@ impl YuvOps for super::Scalar {
 }
 #[cfg(feature = "asm")]
 impl<S: crate::simd::Backend> YuvOps for S {
+    const BLOCK_OVERLAP: bool = true;
     fn point<const L: usize, const SUB: usize>(
         dst: &mut [u8],
         y: &[u8],
@@ -896,7 +898,7 @@ impl YuvDsp {
                 B::upsample::<LAYOUT_RGB>,
                 B::upsample::<LAYOUT_BGR>,
             ],
-            upsample_overlap: [false; LAYOUT_NB],
+            upsample_overlap: [B::BLOCK_OVERLAP; LAYOUT_NB],
             yuv444_row: [
                 B::point::<LAYOUT_ARGB, 1>,
                 B::point::<LAYOUT_RGBA, 1>,

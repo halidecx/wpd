@@ -435,114 +435,123 @@ impl<S: Backend> LosslessOps for S {
     }
 }
 
-fn predict<S: Backend, const MODE: usize>(
-    plane: &mut [u32],
-    out: usize,
-    up: usize,
-    n: usize,
-) {
-    if MODE >= 11 && n > 0 {
-        let (head, tail) = plane.split_at_mut(out);
-        S::nonlinear::<MODE>(&mut tail[..n], &head[up..], head[out - 1], head[up - 1]);
-    } else if MODE == 1 {
-        if n > 0 {
-            let left = plane[out - 1];
-            S::left(&mut plane[out..out + n], left);
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+mod dispatch {
+    use super::{k, Backend, LosslessOps, Vp8lDsp};
+    fn predict<S: Backend, const MODE: usize>(
+        plane: &mut [u32],
+        out: usize,
+        up: usize,
+        n: usize,
+    ) {
+        if MODE >= 11 && n > 0 {
+            let (head, tail) = plane.split_at_mut(out);
+            S::nonlinear::<MODE>(
+                &mut tail[..n],
+                &head[up..],
+                head[out - 1],
+                head[up - 1],
+            );
+        } else if MODE == 1 {
+            if n > 0 {
+                let left = plane[out - 1];
+                S::left(&mut plane[out..out + n], left);
+            }
+        } else {
+            S::detected().vectorize(
+                #[inline(always)]
+                || (Vp8lDsp::scalar().pred_add[MODE])(plane, out, up, n),
+            );
         }
-    } else {
+    }
+
+    fn green<S: Backend, const MODE: usize>(row: &mut [u8], above: &[u8], res: &[u32]) {
+        if MODE == 11 {
+            return S::green_select(row, above, res);
+        }
+        if MODE == 1 {
+            return S::green_left(row, res);
+        }
         S::detected().vectorize(
             #[inline(always)]
-            || (Vp8lDsp::scalar().pred_add[MODE])(plane, out, up, n),
+            || (Vp8lDsp::scalar().pred_green[MODE])(row, above, res),
         );
     }
-}
 
-fn green<S: Backend, const MODE: usize>(row: &mut [u8], above: &[u8], res: &[u32]) {
-    if MODE == 11 {
-        return S::green_select(row, above, res);
+    fn pair<S: Backend, const MODE: usize>(
+        plane: &mut [u32],
+        out: usize,
+        up: usize,
+        below: usize,
+        n: usize,
+    ) {
+        if n == 0 {
+            return;
+        }
+        let seeds = [plane[out - 1], plane[below - 1], plane[up - 1]];
+        let (top, bottom) = plane.split_at_mut(below);
+        let (above, row) = top.split_at_mut(out);
+        S::pair::<MODE>(&mut row[..n], &mut bottom[..n], &above[up..up + n], seeds);
     }
-    if MODE == 1 {
-        return S::green_left(row, res);
+
+    macro_rules! modes {
+        ($f:ident, $s:ty) => {
+            [
+                $f::<$s, 0>,
+                $f::<$s, 1>,
+                $f::<$s, 2>,
+                $f::<$s, 3>,
+                $f::<$s, 4>,
+                $f::<$s, 5>,
+                $f::<$s, 6>,
+                $f::<$s, 7>,
+                $f::<$s, 8>,
+                $f::<$s, 9>,
+                $f::<$s, 10>,
+                $f::<$s, 11>,
+                $f::<$s, 12>,
+                $f::<$s, 13>,
+            ]
+        };
     }
-    S::detected().vectorize(
-        #[inline(always)]
-        || (Vp8lDsp::scalar().pred_green[MODE])(row, above, res),
-    );
-}
 
-fn pair<S: Backend, const MODE: usize>(
-    plane: &mut [u32],
-    out: usize,
-    up: usize,
-    below: usize,
-    n: usize,
-) {
-    if n == 0 {
-        return;
-    }
-    let seeds = [plane[out - 1], plane[below - 1], plane[up - 1]];
-    let (top, bottom) = plane.split_at_mut(below);
-    let (above, row) = top.split_at_mut(out);
-    S::pair::<MODE>(&mut row[..n], &mut bottom[..n], &above[up..up + n], seeds);
-}
-
-macro_rules! modes {
-    ($f:ident, $s:ty) => {
-        [
-            $f::<$s, 0>,
-            $f::<$s, 1>,
-            $f::<$s, 2>,
-            $f::<$s, 3>,
-            $f::<$s, 4>,
-            $f::<$s, 5>,
-            $f::<$s, 6>,
-            $f::<$s, 7>,
-            $f::<$s, 8>,
-            $f::<$s, 9>,
-            $f::<$s, 10>,
-            $f::<$s, 11>,
-            $f::<$s, 12>,
-            $f::<$s, 13>,
-        ]
-    };
-}
-
-fn table<S: Backend>() -> Vp8lDsp {
-    let mut pairs = Vp8lDsp::scalar().pred_add_pair;
-    pairs[11] = Some(pair::<S, 11>);
-    pairs[12] = Some(pair::<S, 12>);
-    pairs[13] = Some(pair::<S, 13>);
-    Vp8lDsp {
-        pred_add: modes!(predict, S),
-        pred_add_pair: pairs,
-        pred_green: modes!(green, S),
-        map_color32: |row, pal| {
-            S::detected().vectorize(
-                #[inline(always)]
-                || k::map_color32_pixels(row, pal),
-            )
-        },
-        color_row: S::color,
-        extract_green: |dst, src| {
-            S::detected().vectorize(
-                #[inline(always)]
-                || k::extract_green(dst, src),
-            )
-        },
-        add_green: |row| {
-            S::detected().vectorize(
-                #[inline(always)]
-                || k::add_green(row),
-            )
-        },
-        blend_row_argb: S::blend::<false>,
-        blend_row_argb_premult: S::blend::<true>,
-        expand_alpha_nibbles: S::BYTE_SHUFFLE.then_some(S::alpha_indices),
+    pub(super) fn table<S: Backend>() -> Vp8lDsp {
+        let mut pairs = Vp8lDsp::scalar().pred_add_pair;
+        pairs[11] = Some(pair::<S, 11>);
+        pairs[12] = Some(pair::<S, 12>);
+        pairs[13] = Some(pair::<S, 13>);
+        Vp8lDsp {
+            pred_add: modes!(predict, S),
+            pred_add_pair: pairs,
+            pred_green: modes!(green, S),
+            map_color32: |row, pal| {
+                S::detected().vectorize(
+                    #[inline(always)]
+                    || k::map_color32_pixels(row, pal),
+                )
+            },
+            color_row: S::color,
+            extract_green: |dst, src| {
+                S::detected().vectorize(
+                    #[inline(always)]
+                    || k::extract_green(dst, src),
+                )
+            },
+            add_green: |row| {
+                S::detected().vectorize(
+                    #[inline(always)]
+                    || k::add_green(row),
+                )
+            },
+            blend_row_argb: S::blend::<false>,
+            blend_row_argb_premult: S::blend::<true>,
+            expand_alpha_nibbles: S::BYTE_SHUFFLE.then_some(S::alpha_indices),
+        }
     }
 }
 
 pub fn init(dsp: &mut Vp8lDsp, flags: CpuFlags) {
-    if let Some(t) = crate::with_simd_backend!(flags, |S| table::<S>()) {
+    if let Some(t) = crate::with_simd_backend!(flags, |S| dispatch::table::<S>()) {
         *dsp = t;
     }
 }

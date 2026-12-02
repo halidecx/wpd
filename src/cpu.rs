@@ -67,6 +67,11 @@ impl CpuFlags {
 
         #[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
         {
+            // Rust's 32-bit Arm targets with native 64-bit atomics have
+            // ARMv6K or later instructions; ARMv5TE targets do not.
+            if cfg!(all(target_arch = "arm", target_has_atomic = "64")) {
+                f = f.union(Self::ARMV6);
+            }
             if cfg!(target_arch = "aarch64") || cfg!(target_feature = "neon") {
                 f = f.union(Self::NEON);
             }

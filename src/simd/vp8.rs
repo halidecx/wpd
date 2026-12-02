@@ -1,86 +1,13 @@
-//! VP8 deblocking processes eight adjacent edge samples in parallel.
+//! VP8 transforms and deblocking for the selected SIMD backend.
 use crate::dsp::vp8::FilterOps;
 use crate::simd::Backend;
-use fearless_simd::{i16x16, i16x8, prelude::*, u8x16};
-
-#[inline(always)]
-fn limit(x: i32) -> i16 {
-    x.clamp(-1, 1024) as i16
-}
-
-#[inline(always)]
-fn filter<
-    S: Simd,
-    const N: usize,
-    const V: bool,
-    const INNER: bool,
-    const SIMPLE: bool,
->(
-    s: S,
-    buf: &mut [u8],
-    stride: usize,
-    edge: i32,
-    inner: i32,
-    hev: i32,
-) {
-    let width = if SIMPLE { 4 } else { 8 };
-    // An artificial stride can place a later lane inside an earlier lane's
-    // output. Preserve the scalar update order in that case.
-    if stride < if V { N } else { width } {
-        if SIMPLE {
-            crate::dsp::vp8::loop_filter_simple::<V>(buf, stride, edge);
-        } else {
-            crate::dsp::vp8::loop_filter::<N, V, INNER>(buf, stride, edge, inner, hev);
-        }
-        return;
-    }
-    for j in (0..N).step_by(8) {
-        let mut rows = [i16x8::splat(s, 0); 8];
-        let offset = if SIMPLE { 2 } else { 0 };
-        if V {
-            for k in 0..width {
-                rows[offset + k] = load_row(s, &buf[k * stride + j..], 8);
-            }
-        } else {
-            for (k, row) in rows.iter_mut().enumerate() {
-                *row = load_row(s, &buf[(j + k) * stride..], width);
-            }
-            rows = transpose8(rows);
-            if SIMPLE {
-                rows.copy_within(0..4, 2);
-            }
-        }
-        if !filter_rows::<S, INNER, SIMPLE>(&mut rows, edge, inner, hev) {
-            continue;
-        }
-        if V {
-            let changed = if SIMPLE {
-                3..5
-            } else if INNER {
-                2..6
-            } else {
-                1..7
-            };
-            for k in changed {
-                store_row(&mut buf[(k - offset) * stride + j..], 8, rows[k]);
-            }
-        } else {
-            if SIMPLE {
-                rows.copy_within(2..6, 0);
-            }
-            rows = transpose8(rows);
-            for (k, row) in rows.into_iter().enumerate() {
-                store_row(&mut buf[(j + k) * stride..], width, row);
-            }
-        }
-    }
-}
+use fearless_simd::{i16x8, prelude::*, u8x16};
 
 #[inline(always)]
 fn simple_edge<S: Simd, const V: bool>(s: S, buf: &mut [u8], stride: usize, edge: i32) {
     // Outside the byte threshold range, preserve the full-width comparison.
     if !(0..255).contains(&edge) || stride < if V { 16 } else { 4 } {
-        return filter::<S, 16, V, false, true>(s, buf, stride, edge, 0, 0);
+        return crate::dsp::vp8::loop_filter_simple::<V>(buf, stride, edge);
     }
     let [p1, p0, q0, q1] = if V {
         [0, 1, 2, 3].map(|k| u8x16::from_slice(s, &buf[k * stride..][..16]))
@@ -176,108 +103,6 @@ fn simple_tile<S: Simd, const V: bool>(
     }
 }
 
-#[inline(always)]
-fn load_row<S: Simd>(s: S, buf: &[u8], width: usize) -> i16x8<S> {
-    let mut bytes = [0; 8];
-    bytes[..width].copy_from_slice(&buf[..width]);
-    fearless_simd::u64x2::load_array(s, [u64::from_ne_bytes(bytes), 0])
-        .bitcast::<u8x16<S>>()
-        .widen()
-        .0
-        .bitcast()
-}
-
-#[inline(always)]
-fn store_row<S: Simd>(buf: &mut [u8], width: usize, row: i16x8<S>) {
-    let words = row.max(0).min(255).bitcast::<fearless_simd::u16x8<S>>();
-    let bytes = words.narrow(words).to_array();
-    buf[..width].copy_from_slice(&bytes[..width]);
-}
-
-#[inline(always)]
-fn transpose8<S: Simd>(mut r: [i16x8<S>; 8]) -> [i16x8<S>; 8] {
-    for _ in 0..3 {
-        let (a, b) = r[0].interleave(r[4]);
-        let (c, d) = r[1].interleave(r[5]);
-        let (e, f) = r[2].interleave(r[6]);
-        let (g, h) = r[3].interleave(r[7]);
-        r = [a, b, c, d, e, f, g, h];
-    }
-    r
-}
-
-macro_rules! word_filter {
-    ($name:ident, $clip:ident, $ty:ident) => {
-        #[inline(always)]
-        fn $clip<S: Simd>(x: $ty<S>) -> $ty<S> {
-            x.max(-128).min(127)
-        }
-
-        #[inline(always)]
-        fn $name<S: Simd, const INNER: bool, const SIMPLE: bool>(
-            rows: &mut [$ty<S>; 8],
-            edge: i32,
-            inner: i32,
-            hev: i32,
-        ) -> bool {
-            let [p3, p2, p1, p0, q0, q1, q2, q3] = *rows;
-            if ((p0 ^ q0) | (p1 ^ q1)).simd_eq(0).all_true() {
-                return false;
-            }
-            let edge_ok =
-                ((p0 - q0).abs() * 2 + ((p1 - q1).abs() >> 1)).simd_le(limit(edge));
-            if !edge_ok.any_true() {
-                return false;
-            }
-            let delta = (q0 - p0) * 3;
-            let a = $clip(delta + $clip(p1 - q1));
-            if SIMPLE {
-                rows[3] = edge_ok.select(p0 + ((a + 3).min(127) >> 3), p0);
-                rows[4] = edge_ok.select(q0 - ((a + 4).min(127) >> 3), q0);
-                return true;
-            }
-            let variance = (p1 - p0).abs().max((q1 - q0).abs());
-            let max_step = variance
-                .max((p3 - p2).abs())
-                .max((p2 - p1).abs())
-                .max((q3 - q2).abs())
-                .max((q2 - q1).abs());
-            let ok = edge_ok & max_step.simd_le(limit(inner));
-            if !ok.any_true() {
-                return false;
-            }
-            let high = variance.simd_gt(limit(hev));
-            let short = if INNER {
-                high.select(a, $clip(delta))
-            } else {
-                a
-            };
-            let f1 = (short + 4).min(127) >> 3;
-            let f2 = (short + 3).min(127) >> 3;
-            let outer = ok & !high;
-            let (dp, dq, side) = if INNER {
-                (f2, f1, (f1 + 1) >> 1)
-            } else {
-                let wide = (a * 27 + 63) >> 7;
-                let far = (a * 9 + 63) >> 7;
-                rows[1] = outer.select(p2 + far, p2);
-                rows[6] = outer.select(q2 - far, q2);
-                (
-                    high.select(f2, wide),
-                    high.select(f1, wide),
-                    (a * 18 + 63) >> 7,
-                )
-            };
-            rows[2] = outer.select(p1 + side, p1);
-            rows[3] = ok.select(p0 + dp, p0);
-            rows[4] = ok.select(q0 - dq, q0);
-            rows[5] = outer.select(q1 - side, q1);
-            true
-        }
-    };
-}
-word_filter!(filter_rows, signed_byte, i16x8);
-word_filter!(filter_wide, signed_wide, i16x16);
 // Transpose the tile once per axis. For chroma each word holds one U and one V
 // sample, keeping both planes in the same sixteen byte lanes.
 #[inline(always)]
@@ -335,6 +160,83 @@ fn tile_store<S: Simd, const UV: bool, const W: usize>(
 }
 
 #[inline(always)]
+fn filtered_byte<S: Simd>(v: u8x16<S>, d: fearless_simd::i8x16<S>) -> u8x16<S> {
+    ((v ^ 128)
+        .bitcast::<fearless_simd::i8x16<S>>()
+        .saturating_add(d))
+    .bitcast::<u8x16<S>>()
+        ^ 128
+}
+
+#[inline(always)]
+fn weighted<S: Simd>(x: fearless_simd::i8x16<S>, k: i16) -> fearless_simd::i8x16<S> {
+    let (lo, hi) = x.widen();
+    (((lo * k) + 63) >> 7).narrow(((hi * k) + 63) >> 7)
+}
+
+#[inline(always)]
+fn normal_bytes<S: Simd, const INNER: bool>(
+    rows: &mut [u8x16<S>; 8],
+    e: u8,
+    i: u8,
+    h: u8,
+) -> bool {
+    use fearless_simd::i8x16;
+    let [p3, p2, p1, p0, q0, q1, q2, q3] = *rows;
+    let s = p0.simd;
+    let abs = |a: u8x16<S>, b: u8x16<S>| a.max(b) - a.min(b);
+    let delta = abs(p0, q0);
+    let spacing = delta.saturating_add(delta).saturating_add(abs(p1, q1) >> 1);
+    let variance = abs(p1, p0).max(abs(q1, q0));
+    let largest = variance
+        .max(abs(p3, p2))
+        .max(abs(p2, p1))
+        .max(abs(q2, q1))
+        .max(abs(q3, q2));
+    let ok = spacing.simd_le(e) & largest.simd_le(i);
+    if !ok.any_true() {
+        return false;
+    }
+    let high = variance.simd_gt(h);
+    let sign = |x: u8x16<S>| (x ^ 128).bitcast::<i8x16<S>>();
+    let zero = u8x16::splat(s, 0);
+    let mut side = sign(p1).saturating_sub(sign(q1));
+    if INNER {
+        side = high.select(side.bitcast::<u8x16<S>>(), zero).bitcast();
+    }
+    let diff = sign(q0).saturating_sub(sign(p0));
+    let a = side
+        .saturating_add(diff)
+        .saturating_add(diff)
+        .saturating_add(diff);
+    let a = ok
+        .select(a.bitcast::<u8x16<S>>(), zero)
+        .bitcast::<i8x16<S>>();
+    let f1 = a.saturating_add(4) >> 3;
+    let f2 = a.saturating_add(3) >> 3;
+    let exclude_high =
+        |d: i8x16<S>| high.select(zero, d.bitcast()).bitcast::<i8x16<S>>();
+    let (dp, dq, ds) = if INNER {
+        (f2, f1, exclude_high((f1 + 1) >> 1))
+    } else {
+        let wide = weighted(a, 27).bitcast::<u8x16<S>>();
+        let far = exclude_high(weighted(a, 9));
+        rows[1] = filtered_byte(p2, far);
+        rows[6] = filtered_byte(q2, -far);
+        (
+            high.select(f2.bitcast(), wide).bitcast(),
+            high.select(f1.bitcast(), wide).bitcast(),
+            exclude_high(weighted(a, 18)),
+        )
+    };
+    rows[2] = filtered_byte(p1, ds);
+    rows[3] = filtered_byte(p0, dp);
+    rows[4] = filtered_byte(q0, -dq);
+    rows[5] = filtered_byte(q1, -ds);
+    true
+}
+
+#[inline(always)]
 fn byte_edge<S: Simd, const INNER: bool>(
     input: &mut [u8x16<S>],
     e: i32,
@@ -346,22 +248,82 @@ fn byte_edge<S: Simd, const INNER: bool>(
     if ((p0 ^ q0) | (p1 ^ q1)).simd_eq(0).all_true() {
         return false;
     }
-    let mut words = bytes.map(|x| {
-        let (l, h) = x.widen();
-        l.combine(h).bitcast::<i16x16<S>>()
-    });
-    if !filter_wide::<S, INNER, false>(&mut words, e, i, h) {
-        return false;
+    if (0..255).contains(&e) && (0..=255).contains(&i) && (0..=255).contains(&h) {
+        return normal_bytes::<S, INNER>(bytes, e as u8, i as u8, h as u8);
     }
-    for k in if INNER { 2..6 } else { 1..7 } {
-        let (l, h) = words[k]
-            .max(0)
-            .min(255)
-            .bitcast::<fearless_simd::u16x16<S>>()
-            .split();
-        bytes[k] = l.narrow(h);
-    }
+    unrestricted_edge::<S, INNER>(bytes, e, i, h)
+}
+
+#[cold]
+#[inline(never)]
+fn unrestricted_edge<S: Simd, const INNER: bool>(
+    bytes: &mut [u8x16<S>; 8],
+    e: i32,
+    i: i32,
+    h: i32,
+) -> bool {
+    let s = bytes[0].simd;
+    let mut rows = bytes.map(|row| row.to_array());
+    crate::dsp::vp8::loop_filter::<16, true, INNER>(
+        rows.as_flattened_mut(),
+        16,
+        e,
+        i,
+        h,
+    );
+    *bytes = rows.map(|row| u8x16::load_array(s, row));
     true
+}
+
+// Paired eight-byte rows transpose as words. The two bytes of a word belong
+// to different scanlines and remain independent throughout the filter.
+#[inline(always)]
+fn normal_edge<S: Simd, const N: usize, const V: bool, const INNER: bool>(
+    s: S,
+    buf: &mut [u8],
+    stride: usize,
+    e: i32,
+    i: i32,
+    h: i32,
+) {
+    if stride < if V { N } else { 8 } {
+        return crate::dsp::vp8::loop_filter::<N, V, INNER>(buf, stride, e, i, h);
+    }
+    let zero = u8x16::splat(s, 0);
+    let mut rows = [zero; 16];
+    if V {
+        for (k, r) in rows[..8].iter_mut().enumerate() {
+            *r = tile_load::<S, false, N>(s, &buf[k * stride..], &[]);
+        }
+    } else {
+        for (k, r) in rows[..8].iter_mut().enumerate() {
+            let hi = if N == 16 {
+                &buf[(k + 8) * stride..]
+            } else {
+                &[0; 8][..]
+            };
+            *r = tile_load::<S, true, 8>(s, &buf[k * stride..], hi);
+        }
+        rows = transpose_tile::<S, true>(rows);
+    }
+    if !byte_edge::<S, INNER>(&mut rows, e, i, h) {
+        return;
+    }
+    if V {
+        let (first, last) = if INNER { (2, 6) } else { (1, 7) };
+        for (k, r) in rows[first..last].iter().enumerate() {
+            buf[(first + k) * stride..][..N].copy_from_slice(&r.to_array()[..N]);
+        }
+    } else {
+        rows = transpose_tile::<S, true>(rows);
+        for (k, &r) in rows[..8].iter().enumerate() {
+            let (lo, hi) = r.deinterleave(r);
+            buf[k * stride..][..8].copy_from_slice(&lo.to_array()[..8]);
+            if N == 16 {
+                buf[(k + 8) * stride..][..8].copy_from_slice(&hi.to_array()[..8]);
+            }
+        }
+    }
 }
 
 #[inline(always)]
@@ -481,11 +443,16 @@ pub fn chroma<S: Backend>(
 // Four columns share a transform. The upper lanes duplicate the low half
 // so the transpose and multiply can stay in 128-bit registers.
 #[inline(always)]
-fn transpose<S: Simd>(s: S, rows: [i16x8<S>; 4]) -> [i16x8<S>; 4] {
-    let a = rows.map(|x| x.to_array());
-    core::array::from_fn(|i| {
-        i16x8::load_array(s, core::array::from_fn(|j| a[j % 4][i]))
-    })
+fn transpose<S: Simd>(r: [i16x8<S>; 4]) -> [i16x8<S>; 4] {
+    use fearless_simd::{i32x4, i64x2};
+    let a = r[0].interleave(r[1]).0.bitcast::<i32x4<S>>();
+    let b = r[2].interleave(r[3]).0.bitcast::<i32x4<S>>();
+    let (lo, hi) = a.interleave(b);
+    let lo = lo.bitcast::<i64x2<S>>();
+    let hi = hi.bitcast::<i64x2<S>>();
+    let (c0, c1) = lo.interleave(lo);
+    let (c2, c3) = hi.interleave(hi);
+    [c0.bitcast(), c1.bitcast(), c2.bitcast(), c3.bitcast()]
 }
 
 #[inline(always)]
@@ -514,12 +481,16 @@ fn transform_pass<S: Simd, const WHT: bool>(r: [i16x8<S>; 4]) -> [i16x8<S>; 4] {
 }
 
 #[inline(always)]
-fn transform<S: Simd, const WHT: bool>(s: S, input: &[i16; 16]) -> [[i16; 8]; 4] {
+fn transform<S: Simd, const WHT: bool, const ARMV6: bool>(
+    s: S,
+    input: &[i16; 16],
+) -> [[i16; 8]; 4] {
     let rows = core::array::from_fn(|i| {
         i16x8::load_array(s, core::array::from_fn(|j| input[i * 4 + j % 4]))
     });
-    let mut cols = transpose(s, transform_pass::<S, WHT>(rows));
-    let round_first = WHT || cfg!(any(target_arch = "x86", target_arch = "x86_64"));
+    let mut cols = transpose(transform_pass::<S, WHT>(rows));
+    let round_first =
+        WHT || ARMV6 || cfg!(any(target_arch = "x86", target_arch = "x86_64"));
     if round_first {
         cols[0] += if WHT { 3 } else { 4 };
     }
@@ -530,8 +501,29 @@ fn transform<S: Simd, const WHT: bool>(s: S, input: &[i16; 16]) -> [[i16; 8]; 4]
             (x >> 3) + ((x >> 2) & 1)
         }
     });
-    transpose(s, out).map(|x| x.to_array())
+    transpose(out).map(|x| x.to_array())
 }
+// The ARMv6 DSP rounded before the final butterfly; NEON rounded the
+// wrapped result. Damaged VP8 streams can distinguish the two.
+#[cfg(target_arch = "arm")]
+pub fn arm_idct<const ARMV6: bool>(
+    p: &mut [u8],
+    o: usize,
+    stride: usize,
+    block: &mut [i16; 16],
+) {
+    let rows = transform::<fearless_simd::Fallback, false, ARMV6>(
+        fearless_simd::Fallback::new(),
+        block,
+    );
+    block.fill(0);
+    for (i, row) in rows.iter().enumerate() {
+        for (x, d) in p[o + i * stride..][..4].iter_mut().enumerate() {
+            *d = (i16::from(*d) + row[x]).clamp(0, 255) as u8;
+        }
+    }
+}
+
 impl<S: Backend> FilterOps for S {
     fn dc_four<const UV: bool>(
         dst: &mut [u8],
@@ -591,7 +583,7 @@ impl<S: Backend> FilterOps for S {
         s.vectorize(
             #[inline(always)]
             || {
-                let out = transform::<S, false>(s, block);
+                let out = transform::<S, false, false>(s, block);
                 block.fill(0);
                 for (i, row) in out.iter().enumerate() {
                     for (x, d) in dst[i * stride..][..4].iter_mut().enumerate() {
@@ -606,7 +598,7 @@ impl<S: Backend> FilterOps for S {
         s.vectorize(
             #[inline(always)]
             || {
-                let out = transform::<S, true>(s, dc);
+                let out = transform::<S, true, false>(s, dc);
                 dc.fill(0);
                 for i in 0..16 {
                     block[i][0] = out[i / 4][i % 4];
@@ -624,7 +616,7 @@ impl<S: Backend> FilterOps for S {
         let s = S::detected();
         s.vectorize(
             #[inline(always)]
-            || filter::<S, N, V, INNER, false>(s, buf, stride, e, i, hev),
+            || normal_edge::<S, N, V, INNER>(s, buf, stride, e, i, hev),
         )
     }
     fn simple_four<const V: bool>(buf: &mut [u8], stride: usize, e: i32, be: i32) {
