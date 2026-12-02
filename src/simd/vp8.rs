@@ -110,25 +110,7 @@ fn simple_tile<S: Backend, const V: bool>(
             })
         };
         if let Some((p, q)) = simple_pixels(s, pixels, limits) {
-            if S::BYTE_SHUFFLE {
-                u8x16::store_four_interleaved([pixels[0], p, q, pixels[3]], &mut block);
-            } else {
-                let (lo, hi) = pixels[0].interleave(p);
-                let (a, b) = q.interleave(pixels[3]);
-                let unpack = |x: u8x16<S>, y: u8x16<S>| {
-                    x.bitcast::<u16x8<S>>().interleave(y.bitcast::<u16x8<S>>())
-                };
-                let (r0, r1) = unpack(lo, a);
-                let (r2, r3) = unpack(hi, b);
-                for (row, v) in block
-                    .as_chunks_mut::<16>()
-                    .0
-                    .iter_mut()
-                    .zip([r0, r1, r2, r3])
-                {
-                    v.bitcast::<u8x16<S>>().store_slice(row);
-                }
-            }
+            crate::simd::store_four([pixels[0], p, q, pixels[3]], &mut block);
             for (j, row) in block.as_chunks::<16>().0.iter().enumerate() {
                 buf[(y + j) * stride..][..16].copy_from_slice(row);
             }

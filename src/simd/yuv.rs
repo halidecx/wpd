@@ -36,7 +36,7 @@ fn product<S: Simd>(x: u16x16<S>, k: u16) -> i16x16<S> {
 }
 
 #[inline(always)]
-fn pixels<S: Simd, const L: usize>(
+fn pixels<S: Backend, const L: usize>(
     s: S,
     y: &[u8],
     u: [u16x8<S>; 2],
@@ -74,7 +74,7 @@ fn pixels<S: Simd, const L: usize>(
             return;
         }
     };
-    u8x16::store_four_interleaved(lanes, &mut dst[..64]);
+    crate::simd::store_four(lanes, &mut dst[..64]);
 }
 
 pub fn upsample<S: Backend, const L: usize>(

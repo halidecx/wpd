@@ -95,6 +95,36 @@ macro_rules! with_simd_backend {
     }};
 }
 
+// A four-way byte store has no single instruction on SSE2. Interleave
+// bytes and then words so LLVM can use a fixed unpack sequence.
+#[inline(always)]
+pub(crate) fn store_four<S: Backend>(
+    lanes: [fearless_simd::u8x16<S>; 4],
+    dst: &mut [u8],
+) {
+    use fearless_simd::{prelude::*, u16x8, u8x16};
+    if S::BYTE_SHUFFLE {
+        u8x16::store_four_interleaved(lanes, dst);
+    } else {
+        let [a, b, c, d] = lanes;
+        let (ab0, ab1) = a.interleave(b);
+        let (cd0, cd1) = c.interleave(d);
+        let unpack = |x: u8x16<S>, y: u8x16<S>| {
+            x.bitcast::<u16x8<S>>().interleave(y.bitcast::<u16x8<S>>())
+        };
+        let (r0, r1) = unpack(ab0, cd0);
+        let (r2, r3) = unpack(ab1, cd1);
+        for (part, v) in dst[..64]
+            .as_chunks_mut::<16>()
+            .0
+            .iter_mut()
+            .zip([r0, r1, r2, r3])
+        {
+            v.bitcast::<u8x16<S>>().store_slice(part);
+        }
+    }
+}
+
 pub mod filters;
 pub mod rescale;
 pub mod vp8;
