@@ -190,7 +190,8 @@ static DETECTED: AtomicU32 = AtomicU32::new(0);
 static MASK: AtomicU32 = AtomicU32::new(u32::MAX);
 
 pub fn init() {
-    DETECTED.store(CpuFlags::detect().bits(), Ordering::Release);
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| DETECTED.store(CpuFlags::detect().bits(), Ordering::Release));
 }
 
 pub fn set_mask(mask: u32) {
@@ -212,6 +213,20 @@ pub fn flags() -> CpuFlags {
     } else {
         flags
     }
+}
+
+/// The range and prefix decoders use variable shifts on nearly every symbol.
+/// The crate's AVX2 level also guarantees BMI2 and LZCNT on x86-64.
+#[inline(always)]
+pub(crate) fn entropy_kernel<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    if flags().contains(CpuFlags::AVX2) {
+        use fearless_simd::Simd;
+        if let Some(level) = fearless_simd::Level::new().as_avx2() {
+            return level.vectorize(f);
+        }
+    }
+    f()
 }
 
 #[cfg(test)]

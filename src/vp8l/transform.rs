@@ -26,7 +26,7 @@ pub fn predictor_rows(
     let mut y = y0;
 
     if y0 == 0 {
-        (dsp.pred_add[0])(plane, row, 0, 1);
+        crate::dsp::vp8l::pred_add_0(&mut plane[row..=row]);
         if width > 1 {
             (dsp.pred_add[1])(plane, row + 1, 0, width - 1);
         }
@@ -47,12 +47,12 @@ pub fn predictor_rows(
         let pair = y + 1 < y1 && (y + 1) >> tile_bits == y >> tile_bits;
         let below = row + stride;
 
-        (dsp.pred_add[2])(plane, row, up, 1);
+        plane[row] = crate::dsp::vp8l::add_pixels(plane[row], plane[up]);
         if up + width != row {
             plane[up + width] = plane[row];
         }
         if pair {
-            (dsp.pred_add[2])(plane, below, row, 1);
+            plane[below] = crate::dsp::vp8l::add_pixels(plane[below], plane[row]);
             if row + width != below {
                 plane[row + width] = plane[below];
             }
@@ -162,6 +162,10 @@ pub fn subtract_green_rows(
     width: usize,
     rows: i32,
 ) {
+    if width == stride && rows > 0 {
+        (dsp.add_green)(&mut plane[base..][..width * rows as usize]);
+        return;
+    }
     let mut row = base;
 
     for _ in 0..rows {

@@ -252,7 +252,7 @@ fn normal_bytes<S: Simd, const INNER: bool>(
 }
 
 #[inline(always)]
-fn byte_edge<S: Simd, const INNER: bool>(
+fn byte_edge<S: Simd, const INNER: bool, const BYTE_LIMITS: bool>(
     input: &mut [u8x16<S>],
     e: i32,
     i: i32,
@@ -263,7 +263,9 @@ fn byte_edge<S: Simd, const INNER: bool>(
     if ((p0 ^ q0) | (p1 ^ q1)).simd_eq(0).all_true() {
         return false;
     }
-    if (0..255).contains(&e) && (0..=255).contains(&i) && (0..=255).contains(&h) {
+    if BYTE_LIMITS
+        || ((0..255).contains(&e) && (0..=255).contains(&i) && (0..=255).contains(&h))
+    {
         return normal_bytes::<S, INNER>(bytes, e as u8, i as u8, h as u8);
     }
     unrestricted_edge::<S, INNER>(bytes, e, i, h)
@@ -321,7 +323,7 @@ fn normal_edge<S: Simd, const N: usize, const V: bool, const INNER: bool>(
         }
         rows = transpose_tile::<S, true>(rows);
     }
-    if !byte_edge::<S, INNER>(&mut rows, e, i, h) {
+    if !byte_edge::<S, INNER, false>(&mut rows, e, i, h) {
         return;
     }
     if V {
@@ -343,7 +345,7 @@ fn normal_edge<S: Simd, const N: usize, const V: bool, const INNER: bool>(
 
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn tile<S: Simd, const UV: bool, const N: usize>(
+fn tile<S: Simd, const UV: bool, const N: usize, const BYTE_LIMITS: bool>(
     s: S,
     a: &mut [u8],
     oa: usize,
@@ -372,7 +374,7 @@ fn tile<S: Simd, const UV: bool, const N: usize>(
         }
         let cols = transpose_tile::<S, UV>(left);
         data[..4].copy_from_slice(&cols[..4]);
-        if byte_edge::<S, false>(&mut data, e, i, h) {
+        if byte_edge::<S, false, BYTE_LIMITS>(&mut data, e, i, h) {
             changed = true;
             left[..4].copy_from_slice(&data[..4]);
             let left = transpose_tile::<S, UV>(left);
@@ -387,7 +389,7 @@ fn tile<S: Simd, const UV: bool, const N: usize>(
         }
     }
     for k in (4..N).step_by(4) {
-        changed |= byte_edge::<S, true>(&mut data[k..], be, i, h);
+        changed |= byte_edge::<S, true, BYTE_LIMITS>(&mut data[k..], be, i, h);
     }
     if changed {
         core[..N].copy_from_slice(&data[4..4 + N]);
@@ -400,7 +402,7 @@ fn tile<S: Simd, const UV: bool, const N: usize>(
             let brow = if UV { &b[ob - back..] } else { &[] };
             *r = tile_load::<S, UV, N>(s, &a[oa - back..], brow);
         }
-        if byte_edge::<S, false>(&mut data, e, i, h) {
+        if byte_edge::<S, false, BYTE_LIMITS>(&mut data, e, i, h) {
             changed = true;
             for (k, &row) in data[..4].iter().enumerate().skip(1) {
                 let back = (4 - k) * stride;
@@ -410,7 +412,7 @@ fn tile<S: Simd, const UV: bool, const N: usize>(
         }
     }
     for k in (4..N).step_by(4) {
-        changed |= byte_edge::<S, true>(&mut data[k..], be, i, h);
+        changed |= byte_edge::<S, true, BYTE_LIMITS>(&mut data[k..], be, i, h);
     }
     if !changed {
         return;
@@ -422,6 +424,30 @@ fn tile<S: Simd, const UV: bool, const N: usize>(
             &mut [][..]
         };
         tile_store::<S, UV, N>(&mut a[oa + y * stride..], brow, r);
+    }
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn filter_tile<S: Simd, const UV: bool, const N: usize>(
+    s: S,
+    a: &mut [u8],
+    oa: usize,
+    b: &mut [u8],
+    ob: usize,
+    stride: usize,
+    limits: [i32; 4],
+    edges: u32,
+) {
+    let [e, be, i, h] = limits;
+    if (0..255).contains(&e)
+        && (0..255).contains(&be)
+        && (0..=255).contains(&i)
+        && (0..=255).contains(&h)
+    {
+        tile::<S, UV, N, true>(s, a, oa, b, ob, stride, limits, edges);
+    } else {
+        tile::<S, UV, N, false>(s, a, oa, b, ob, stride, limits, edges);
     }
 }
 
@@ -439,7 +465,18 @@ pub fn luma<S: Backend>(
     let s = S::detected();
     s.vectorize(
         #[inline(always)]
-        move || tile::<S, false, 16>(s, a, o, &mut [], 0, stride, [e, be, i, h], edges),
+        move || {
+            filter_tile::<S, false, 16>(
+                s,
+                a,
+                o,
+                &mut [],
+                0,
+                stride,
+                [e, be, i, h],
+                edges,
+            )
+        },
     );
 }
 
@@ -459,7 +496,9 @@ pub fn chroma<S: Backend>(
     let s = S::detected();
     s.vectorize(
         #[inline(always)]
-        move || tile::<S, true, 8>(s, u, ou, v, ov, stride, [e, be, i, h], edges),
+        move || {
+            filter_tile::<S, true, 8>(s, u, ou, v, ov, stride, [e, be, i, h], edges)
+        },
     );
 }
 

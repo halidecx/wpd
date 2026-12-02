@@ -14,11 +14,15 @@ fn samples<S: Simd>(s: S, row: &[u8]) -> u16x8<S> {
 }
 
 #[inline(always)]
-fn interpolate<S: Simd>(s: S, top: &[u8], bottom: &[u8]) -> [[u16x8<S>; 2]; 2] {
-    let tl = samples(s, top);
-    let tr = samples(s, &top[1..]);
-    let bl = samples(s, bottom);
-    let br = samples(s, &bottom[1..]);
+fn interpolate<S: Simd>(s: S, top: &[u8], bottom: &[u8]) -> [[u16x16<S>; 2]; 2] {
+    let load = |row: &[u8]| {
+        let (lo, hi) = u8x16::from_slice(s, &row[..16]).widen();
+        lo.combine(hi)
+    };
+    let tl = load(top);
+    let tr = load(&top[1..]);
+    let bl = load(bottom);
+    let br = load(&bottom[1..]);
     let a = tr + bl;
     let b = tl + br;
     let sum = a + b + 8;
@@ -31,32 +35,49 @@ fn interpolate<S: Simd>(s: S, top: &[u8], bottom: &[u8]) -> [[u16x8<S>; 2]; 2] {
 
 #[inline(always)]
 fn product<S: Simd>(x: u16x16<S>, k: u16) -> i16x16<S> {
-    let (lo, hi) = (x << 8).widening_mul(k);
-    (lo >> 16).narrow(hi >> 16).bitcast()
+    // Keep the high half of each product in its original lane.
+    i16x16::load_array(
+        x.simd,
+        (x << 8)
+            .to_array()
+            .map(|v| ((u32::from(v) * u32::from(k)) >> 16) as i16),
+    )
 }
 
 #[inline(always)]
 fn pixels<S: Backend, const L: usize>(
     s: S,
     y: &[u8],
-    u: [u16x8<S>; 2],
-    v: [u16x8<S>; 2],
+    u: u16x16<S>,
+    v: u16x16<S>,
     dst: &mut [u8],
 ) {
     let (yl, yh) = u8x16::from_slice(s, &y[..16]).widen();
-    let (yy, u, v) = (
-        product(yl.combine(yh), 19077),
-        u[0].combine(u[1]),
-        v[0].combine(v[1]),
-    );
-    // Bias by 128 in Q6, then saturate to signed bytes and unbias.
-    let convert = |c: i16x16<S>| {
-        let (lo, hi) = (c >> 6).split();
-        lo.saturating_narrow(hi).bitcast::<u8x16<S>>() ^ 128
+    let yy = product(yl.combine(yh), 19077);
+    let clip = |v: i16x16<S>| (v >> 6).max(0).min(255).bitcast::<u16x16<S>>();
+    let r = clip(yy + (product(v, 26149) - 14234));
+    let g = clip(yy + 8708 - product(u, 6419) - product(v, 13320));
+    // The blue sum can exceed i16::MAX. Every such value clips to 255.
+    let b = clip(yy.saturating_add(product(u, 33050) - 17685));
+    if bpp(L) == 4 && cfg!(target_arch = "x86_64") && S::BYTE_SHUFFLE {
+        use zerocopy::IntoBytes;
+        // Each word holds two channels. Interleaving words packs sixteen
+        // pixels directly into two AVX2 stores.
+        let (lo, hi) = match L {
+            0 => ((r << 8) | 255, g | (b << 8)),
+            1 => (r | (g << 8), b | 0xff00),
+            _ => (b | (g << 8), r | 0xff00),
+        };
+        let (first, last) = lo.interleave(hi);
+        dst[..32].copy_from_slice(first.to_array().as_bytes());
+        dst[32..64].copy_from_slice(last.to_array().as_bytes());
+        return;
+    }
+    let narrow = |v: u16x16<S>| {
+        let (lo, hi) = v.split();
+        lo.relaxed_narrow(hi)
     };
-    let r = convert(yy + (product(v, 26149) - 22426));
-    let g = convert(yy + 516 - product(u, 6419) - product(v, 13320));
-    let b = convert(yy + (product(u, 33050) - 25877));
+    let (r, g, b) = (narrow(r), narrow(g), narrow(b));
     let a = u8x16::splat(s, 255);
     let lanes = match L {
         0 => [a, r, g, b],
@@ -77,6 +98,20 @@ fn pixels<S: Backend, const L: usize>(
     crate::simd::store_four(lanes, &mut dst[..64]);
 }
 
+#[inline(always)]
+fn convert_block<S: Backend, const L: usize>(
+    s: S,
+    y: &[u8],
+    out: &mut [u8],
+    u: [u16x16<S>; 2],
+    v: [u16x16<S>; 2],
+) {
+    let y = &y[..32];
+    let (left, right) = out[..32 * bpp(L)].split_at_mut(16 * bpp(L));
+    pixels::<S, L>(s, y, u[0], v[0], left);
+    pixels::<S, L>(s, &y[16..], u[1], v[1], right);
+}
+
 pub fn upsample<S: Backend, const L: usize>(
     src: &UpsampleSrc<'_>,
     dst: &mut UpsampleDst<'_>,
@@ -86,14 +121,23 @@ pub fn upsample<S: Backend, const L: usize>(
     s.vectorize(
         #[inline(always)]
         move || {
-            for x in (0..blocks * UPSAMPLE_BLOCK).step_by(16) {
+            for block in 0..blocks {
+                let x = block * UPSAMPLE_BLOCK;
                 let c = x / 2;
-                let [tu, bu] = interpolate(s, &src.top_u[c..], &src.cur_u[c..]);
-                let [tv, bv] = interpolate(s, &src.top_v[c..], &src.cur_v[c..]);
-                pixels::<S, L>(s, &src.top_y[x..], tu, tv, &mut dst.top[x * bpp(L)..]);
+                let [tu, bu] =
+                    interpolate(s, &src.top_u[c..][..17], &src.cur_u[c..][..17]);
+                let [tv, bv] =
+                    interpolate(s, &src.top_v[c..][..17], &src.cur_v[c..][..17]);
+                convert_block::<S, L>(
+                    s,
+                    &src.top_y[x..],
+                    &mut dst.top[x * bpp(L)..],
+                    tu,
+                    tv,
+                );
                 if let (Some(y), Some(out)) = (src.bottom_y, dst.bottom.as_deref_mut())
                 {
-                    pixels::<S, L>(s, &y[x..], bu, bv, &mut out[x * bpp(L)..]);
+                    convert_block::<S, L>(s, &y[x..], &mut out[x * bpp(L)..], bu, bv);
                 }
             }
         },
@@ -120,10 +164,10 @@ pub fn point<S: Backend, const L: usize, const SUB: usize>(
                     if SUB == 2 {
                         let a = samples(s, &plane[x / 2..]);
                         let (lo, hi) = a.interleave(a);
-                        [lo, hi]
+                        lo.combine(hi)
                     } else {
                         let (lo, hi) = u8x16::from_slice(s, &plane[x..x + 16]).widen();
-                        [lo, hi]
+                        lo.combine(hi)
                     }
                 };
                 pixels::<S, L>(

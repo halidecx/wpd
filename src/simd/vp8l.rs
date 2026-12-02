@@ -158,9 +158,10 @@ fn color<S: Backend>(s: S, row: &mut [u32], mult: u32) {
     }
     // Each 16-bit lane holds A:R or G:B in memory order. Broadcast the
     // signed green channel to both lanes, then apply red's correction to blue.
+    // The high byte of (sample * weight * 8) is the required delta modulo 256.
     let weights = fearless_simd::u32x8::splat(
         s,
-        u32::from(gr as u16) | (u32::from(gb as u16) << 16),
+        u32::from((gr << 3) as u16) | (u32::from((gb << 3) as u16) << 16),
     )
     .bitcast::<fearless_simd::i16x16<S>>();
     let (chunks, tail) = row.as_chunks_mut::<8>();
@@ -168,13 +169,16 @@ fn color<S: Backend>(s: S, row: &mut [u32], mult: u32) {
         let px = fearless_simd::u8x32::from_slice(s, chunk.as_bytes());
         let g = px.bitcast::<fearless_simd::u32x8<S>>() & 0x00ff0000;
         let green = ((g >> 8) | (g << 8)).bitcast::<fearless_simd::i16x16<S>>() >> 8;
-        let correction =
-            (((green * weights) >> 5) << 8).bitcast::<fearless_simd::u8x32<S>>();
+        let correction = ((green * weights).bitcast::<fearless_simd::u32x8<S>>()
+            & 0xff00ff00)
+            .bitcast::<fearless_simd::u8x32<S>>();
         let px = px + correction;
         let red = (px.bitcast::<fearless_simd::u32x8<S>>() << 16)
             .bitcast::<fearless_simd::i16x16<S>>()
             >> 8;
-        let blue_delta = (((red * rb) >> 5) << 8).bitcast::<fearless_simd::u8x32<S>>();
+        let blue_delta = ((red * (rb << 3)).bitcast::<fearless_simd::u32x8<S>>()
+            & 0xff000000)
+            .bitcast::<fearless_simd::u8x32<S>>();
         (px + blue_delta).store_slice(chunk.as_mut_bytes());
     }
     k::color_row(tail, mult);
@@ -369,17 +373,26 @@ impl<S: Backend> LosslessOps for S {
         s.vectorize(
             #[inline(always)]
             move || {
-                let (blocks, tail) = out.as_chunks_mut::<4>();
+                let (blocks, tail) = out.as_chunks_mut::<8>();
                 let zero = u8x16::splat(s, 0);
-                let mut carry =
-                    fearless_simd::u32x4::splat(s, seed).bitcast::<u8x16<S>>();
-                for block in blocks {
-                    let v = u8x16::from_slice(s, block.as_bytes());
+                let splat = |p| fearless_simd::u32x4::splat(s, p).bitcast::<u8x16<S>>();
+                let mut carry = splat(seed);
+                let scan = |v: u8x16<S>| {
                     let pairs = v + zero.slide::<12>(v);
-                    let sums = pairs + zero.slide::<8>(pairs);
-                    (carry + sums).store_slice(block.as_mut_bytes());
-                    let last = sums.bitcast::<fearless_simd::u32x4<S>>().to_array()[3];
-                    carry += fearless_simd::u32x4::splat(s, last).bitcast::<u8x16<S>>();
+                    pairs + zero.slide::<8>(pairs)
+                };
+                let last = |v: u8x16<S>| {
+                    splat(v.bitcast::<fearless_simd::u32x4<S>>().to_array()[3])
+                };
+                for block in blocks {
+                    let bytes = block.as_mut_bytes();
+                    let (a, b) = bytes.split_at_mut(16);
+                    let aa = scan(u8x16::from_slice(s, a));
+                    let bb = scan(u8x16::from_slice(s, b));
+                    let middle = last(aa);
+                    (carry + aa).store_slice(a);
+                    (carry + (middle + bb)).store_slice(b);
+                    carry += middle + last(bb);
                 }
                 k::pred_add_1(tail, low_pixel(carry));
             },

@@ -95,15 +95,15 @@ macro_rules! with_simd_backend {
     }};
 }
 
-// A four-way byte store has no single instruction on SSE2. Interleave
-// bytes and then words so LLVM can use a fixed unpack sequence.
+// NEON can store four interleaved channels directly. On x86 the byte and
+// word unpacks below produce contiguous output without another shuffle.
 #[inline(always)]
 pub(crate) fn store_four<S: Backend>(
     lanes: [fearless_simd::u8x16<S>; 4],
     dst: &mut [u8],
 ) {
     use fearless_simd::{prelude::*, u16x8, u8x16};
-    if S::BYTE_SHUFFLE {
+    if cfg!(target_arch = "aarch64") {
         u8x16::store_four_interleaved(lanes, dst);
     } else {
         let [a, b, c, d] = lanes;
