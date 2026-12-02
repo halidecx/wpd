@@ -94,7 +94,7 @@ fn unfilter<S: Backend, const MODE: u8>(prev: Option<&[u8]>, row: &mut [u8]) {
     let s = S::detected();
     s.vectorize(
         #[inline(always)]
-        || {
+        move || {
             if let Some(above) = prev {
                 let above = &above[..row.len()];
                 match MODE {

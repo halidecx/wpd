@@ -440,7 +440,7 @@ fn wht_c<B: FilterOps>(block: &mut [[i16; 16]; 16], dc: &mut [i16; 16]) {
 fn wht_dc_c<B: FilterOps>(block: &mut [[i16; 16]; 16], dc: &mut [i16; 16]) {
     B::run(
         #[inline(always)]
-        || luma_dc_wht_dc(block, dc),
+        move || luma_dc_wht_dc(block, dc),
     );
 }
 
@@ -456,7 +456,7 @@ fn idct_dc_add_c<B: FilterOps>(
 ) {
     B::run(
         #[inline(always)]
-        || idct_dc_add(&mut p[o..], s, block),
+        move || idct_dc_add(&mut p[o..], s, block),
     );
 }
 

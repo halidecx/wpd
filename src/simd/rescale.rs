@@ -27,7 +27,7 @@ pub fn import_row_expand<S: Backend>(dst: &mut [u32], src: &[u8], p: Import) {
     let s = S::detected();
     s.vectorize(
         #[inline(always)]
-        || {
+        move || {
             let mut src = src[..4 * p.src_width]
                 .as_chunks::<4>()
                 .0
@@ -56,7 +56,7 @@ pub fn import_row_shrink<S: Backend>(dst: &mut [u32], src: &[u8], p: Import) {
     let s = S::detected();
     s.vectorize(
         #[inline(always)]
-        || {
+        move || {
             let mut src = src[..4 * p.src_width].as_chunks::<4>().0.iter();
             let mut sum = u32x4::splat(s, 0);
             let mut accum = 0i32;
@@ -90,7 +90,7 @@ pub fn export_row_expand<S: Backend>(
     let s = S::detected();
     s.vectorize(
         #[inline(always)]
-        || {
+        move || {
             let n = dst.len() / 4 * 4;
             let (out, tail) = dst.split_at_mut(n);
             let blocks = out.as_chunks_mut::<4>().0;
@@ -128,7 +128,7 @@ pub fn export_row_shrink<S: Backend>(
     let s = S::detected();
     s.vectorize(
         #[inline(always)]
-        || {
+        move || {
             let n = dst.len() / 4 * 4;
             let (out, tail) = dst.split_at_mut(n);
             let (acc, acc_tail) = irow.split_at_mut(n);

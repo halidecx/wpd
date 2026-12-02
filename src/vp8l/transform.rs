@@ -130,22 +130,25 @@ pub fn color_rows(
     y1: i32,
 ) {
     let tile_size = 1usize << tile_bits;
-    let tile_mask = tile_size - 1;
     let mut row = base;
 
     for y in y0..y1 {
         let mult_row = (y >> tile_bits) as usize * mult_stride;
-        let mut x = 0usize;
-
-        while x < width {
-            let cp = mult[mult_row + (x >> tile_bits)];
-            let mut x_end = (x & !tile_mask) + tile_size;
-
-            if x_end > width {
-                x_end = width;
+        let tiles = &mult[mult_row..][..width.div_ceil(tile_size)];
+        let mut first = 0;
+        while first < tiles.len() {
+            let cp = tiles[first];
+            let mut end = first + 1;
+            while end < tiles.len() && tiles[end] == cp {
+                end += 1;
             }
-            (dsp.color_row)(&mut plane[row + x..row + x_end], cp);
-            x = x_end;
+            let [_, rb, gb, gr] = cp.to_ne_bytes();
+            if rb | gb | gr != 0 {
+                let x = first * tile_size;
+                let x_end = (end * tile_size).min(width);
+                (dsp.color_row)(&mut plane[row + x..row + x_end], cp);
+            }
+            first = end;
         }
         row += stride;
     }
