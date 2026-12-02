@@ -724,7 +724,8 @@ pub fn yuv444_row<const L: usize>(dst: &mut [u8], y: &[u8], u: &[u8], v: &[u8]) 
 
 #[inline(always)]
 pub fn yuv420_row<const L: usize>(dst: &mut [u8], y: &[u8], u: &[u8], v: &[u8]) {
-    for (i, (out, &yy)) in dst.chunks_exact_mut(bpp(L)).zip(y).enumerate() {
+    let count = u.len().min(v.len()).saturating_mul(2);
+    for (i, (out, &yy)) in dst.chunks_exact_mut(bpp(L)).zip(y).take(count).enumerate() {
         yuv_to_out::<L>(yy.into(), u[i >> 1].into(), v[i >> 1].into(), out);
     }
 }
@@ -1089,6 +1090,35 @@ pub fn upsample_row<const L: usize>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn point_rows_stop_at_the_shortest_chroma_plane() {
+        let dsp = YuvDsp::new();
+        let samples = [128; 40];
+        for (row, sub) in [
+            (dsp.yuv444_row[LAYOUT_RGBA], 1),
+            (dsp.yuv420_row[LAYOUT_RGBA], 2),
+        ] {
+            for short in [0, 7, 8, 15, 16, 17] {
+                for (u, v) in [
+                    (&samples[..short], &samples[..]),
+                    (&samples[..], &samples[..short]),
+                ] {
+                    let mut out = [0x55; 160];
+                    let mut expect = out;
+                    let count = short * sub;
+                    yuv444_row::<LAYOUT_RGBA>(
+                        &mut expect[..4 * count],
+                        &samples,
+                        &samples,
+                        &samples,
+                    );
+                    row(&mut out, &samples, u, v);
+                    assert_eq!(out, expect);
+                }
+            }
+        }
+    }
 
     #[test]
     fn lanczos_phases_match_the_normalized_sinc_kernel() {

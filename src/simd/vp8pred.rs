@@ -40,7 +40,7 @@ fn block<S: Backend, const N: usize, const MODE: usize>(
     let simd = S::detected();
     simd.vectorize(
         #[inline(always)]
-        || match MODE {
+        move || match MODE {
             PLANE_PRED8X8 => true_motion::<S, N>(simd, buf, o, stride),
             DC_PRED8X8 => k::pred_dc::<N>(buf, o, stride),
             HOR_PRED8X8 => k::pred_horizontal::<N>(buf, o, stride),
@@ -62,7 +62,7 @@ fn block4<S: Backend, const MODE: usize>(
     let simd = S::detected();
     simd.vectorize(
         #[inline(always)]
-        || match MODE {
+        move || match MODE {
             VERT_PRED => k::pred4x4_vertical(buf, o, stride, tr),
             HOR_PRED => k::pred4x4_horizontal(buf, o, stride),
             DC_PRED => k::pred4x4_dc(buf, o, stride),

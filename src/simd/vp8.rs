@@ -346,8 +346,9 @@ fn tile<S: Simd, const UV: bool, const N: usize>(
         let brow = if UV { &b[ob + y * stride..] } else { &[] };
         *r = tile_load::<S, UV, N>(s, &a[oa + y * stride..], brow);
     }
-    core = transpose_tile::<S, UV>(core);
-    data[4..4 + N].copy_from_slice(&core[..N]);
+    let columns = transpose_tile::<S, UV>(core);
+    data[4..4 + N].copy_from_slice(&columns[..N]);
+    let mut changed = false;
     if edges & 1 != 0 {
         let mut left = [zero; 16];
         for (y, r) in left[..N].iter_mut().enumerate() {
@@ -357,6 +358,7 @@ fn tile<S: Simd, const UV: bool, const N: usize>(
         let cols = transpose_tile::<S, UV>(left);
         data[..4].copy_from_slice(&cols[..4]);
         if byte_edge::<S, false>(&mut data, e, i, h) {
+            changed = true;
             left[..4].copy_from_slice(&data[..4]);
             let left = transpose_tile::<S, UV>(left);
             for (y, &r) in left[..N].iter().enumerate() {
@@ -370,10 +372,12 @@ fn tile<S: Simd, const UV: bool, const N: usize>(
         }
     }
     for k in (4..N).step_by(4) {
-        byte_edge::<S, true>(&mut data[k..], be, i, h);
+        changed |= byte_edge::<S, true>(&mut data[k..], be, i, h);
     }
-    core[..N].copy_from_slice(&data[4..4 + N]);
-    let core = transpose_tile::<S, UV>(core);
+    if changed {
+        core[..N].copy_from_slice(&data[4..4 + N]);
+        core = transpose_tile::<S, UV>(core);
+    }
     data[4..4 + N].copy_from_slice(&core[..N]);
     if edges & 2 != 0 {
         for (k, r) in data[..4].iter_mut().enumerate() {
@@ -382,6 +386,7 @@ fn tile<S: Simd, const UV: bool, const N: usize>(
             *r = tile_load::<S, UV, N>(s, &a[oa - back..], brow);
         }
         if byte_edge::<S, false>(&mut data, e, i, h) {
+            changed = true;
             for (k, &row) in data[..4].iter().enumerate().skip(1) {
                 let back = (4 - k) * stride;
                 let brow = if UV { &mut b[ob - back..] } else { &mut [][..] };
@@ -390,7 +395,10 @@ fn tile<S: Simd, const UV: bool, const N: usize>(
         }
     }
     for k in (4..N).step_by(4) {
-        byte_edge::<S, true>(&mut data[k..], be, i, h);
+        changed |= byte_edge::<S, true>(&mut data[k..], be, i, h);
+    }
+    if !changed {
+        return;
     }
     for (y, &r) in data[4..4 + N].iter().enumerate() {
         let brow = if UV {
@@ -416,7 +424,7 @@ pub fn luma<S: Backend>(
     let s = S::detected();
     s.vectorize(
         #[inline(always)]
-        || tile::<S, false, 16>(s, a, o, &mut [], 0, stride, [e, be, i, h], edges),
+        move || tile::<S, false, 16>(s, a, o, &mut [], 0, stride, [e, be, i, h], edges),
     );
 }
 
@@ -436,7 +444,7 @@ pub fn chroma<S: Backend>(
     let s = S::detected();
     s.vectorize(
         #[inline(always)]
-        || tile::<S, true, 8>(s, u, ou, v, ov, stride, [e, be, i, h], edges),
+        move || tile::<S, true, 8>(s, u, ou, v, ov, stride, [e, be, i, h], edges),
     );
 }
 
@@ -536,7 +544,7 @@ impl<S: Backend> FilterOps for S {
         let s = S::detected();
         s.vectorize(
             #[inline(always)]
-            || {
+            move || {
                 let mut up = [0; 4];
                 let mut down = [0; 4];
                 for k in 0..4 {
@@ -582,7 +590,7 @@ impl<S: Backend> FilterOps for S {
         let s = S::detected();
         s.vectorize(
             #[inline(always)]
-            || {
+            move || {
                 let out = transform::<S, false, false>(s, block);
                 block.fill(0);
                 for (i, row) in out.iter().enumerate() {
@@ -597,7 +605,7 @@ impl<S: Backend> FilterOps for S {
         let s = S::detected();
         s.vectorize(
             #[inline(always)]
-            || {
+            move || {
                 let out = transform::<S, true, false>(s, dc);
                 dc.fill(0);
                 for i in 0..16 {
@@ -616,21 +624,21 @@ impl<S: Backend> FilterOps for S {
         let s = S::detected();
         s.vectorize(
             #[inline(always)]
-            || normal_edge::<S, N, V, INNER>(s, buf, stride, e, i, hev),
+            move || normal_edge::<S, N, V, INNER>(s, buf, stride, e, i, hev),
         )
     }
     fn simple_four<const V: bool>(buf: &mut [u8], stride: usize, e: i32, be: i32) {
         let s = S::detected();
         s.vectorize(
             #[inline(always)]
-            || simple_tile::<S, V>(s, buf, stride, e, be),
+            move || simple_tile::<S, V>(s, buf, stride, e, be),
         );
     }
     fn simple<const V: bool>(buf: &mut [u8], stride: usize, e: i32) {
         let s = S::detected();
         s.vectorize(
             #[inline(always)]
-            || simple_edge::<S, V>(s, buf, stride, e),
+            move || simple_edge::<S, V>(s, buf, stride, e),
         )
     }
 }

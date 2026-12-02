@@ -153,25 +153,21 @@ fn paired<S: Simd, const MODE: usize>(
 #[inline(always)]
 fn color<S: Backend>(s: S, row: &mut [u32], mult: u32) {
     let [_, rb, gb, gr] = mult.to_ne_bytes().map(|b| i16::from(b as i8));
-    if !cfg!(target_endian = "little") || !S::BYTE_SHUFFLE {
+    if !cfg!(target_endian = "little") {
         return k::color_row(row, mult);
     }
     // Each 16-bit lane holds A:R or G:B in memory order. Broadcast the
     // signed green channel to both lanes, then apply red's correction to blue.
-    let weights = fearless_simd::i16x16::load_array(
+    let weights = fearless_simd::u32x8::splat(
         s,
-        [
-            gr, gb, gr, gb, gr, gb, gr, gb, gr, gb, gr, gb, gr, gb, gr, gb,
-        ],
-    );
-    let idx = fearless_simd::u8x32::load_array(
-        s,
-        core::array::from_fn(|i| ((i / 4) * 4 + 2) as u8),
-    );
+        u32::from(gr as u16) | (u32::from(gb as u16) << 16),
+    )
+    .bitcast::<fearless_simd::i16x16<S>>();
     let (chunks, tail) = row.as_chunks_mut::<8>();
     for chunk in chunks {
         let px = fearless_simd::u8x32::from_slice(s, chunk.as_bytes());
-        let green = px.swizzle_dyn(idx).bitcast::<fearless_simd::i16x16<S>>() >> 8;
+        let g = px.bitcast::<fearless_simd::u32x8<S>>() & 0x00ff0000;
+        let green = ((g >> 8) | (g << 8)).bitcast::<fearless_simd::i16x16<S>>() >> 8;
         let correction =
             (((green * weights) >> 5) << 8).bitcast::<fearless_simd::u8x32<S>>();
         let px = px + correction;
@@ -268,7 +264,7 @@ impl<S: Backend> LosslessOps for S {
         let s = S::detected();
         s.vectorize(
             #[inline(always)]
-            || blend::<S, PRE>(s, dst, src),
+            move || blend::<S, PRE>(s, dst, src),
         );
     }
     fn nonlinear<const MODE: usize>(
@@ -280,7 +276,7 @@ impl<S: Backend> LosslessOps for S {
         let s = S::detected();
         s.vectorize(
             #[inline(always)]
-            || predictor::<S, MODE>(s, out, upper, left, tl),
+            move || predictor::<S, MODE>(s, out, upper, left, tl),
         );
     }
     fn pair<const MODE: usize>(
@@ -292,14 +288,14 @@ impl<S: Backend> LosslessOps for S {
         let s = S::detected();
         s.vectorize(
             #[inline(always)]
-            || paired::<S, MODE>(s, out, below, upper, seeds),
+            move || paired::<S, MODE>(s, out, below, upper, seeds),
         );
     }
     fn color(row: &mut [u32], mult: u32) {
         let s = S::detected();
         s.vectorize(
             #[inline(always)]
-            || color(s, row, mult),
+            move || color(s, row, mult),
         );
     }
 
@@ -308,7 +304,7 @@ impl<S: Backend> LosslessOps for S {
         let s = S::detected();
         s.vectorize(
             #[inline(always)]
-            || {
+            move || {
                 let (blocks, tail) = out.as_chunks_mut::<4>();
                 let zero = u8x16::splat(s, 0);
                 let mut carry =
@@ -330,7 +326,7 @@ impl<S: Backend> LosslessOps for S {
         let s = S::detected();
         s.vectorize(
             #[inline(always)]
-            || {
+            move || {
                 let mut left = row[0];
                 let (blocks, tail) = res.as_chunks::<16>();
                 for (k, b) in blocks.iter().enumerate() {
@@ -390,7 +386,7 @@ impl<S: Backend> LosslessOps for S {
         let s = S::detected();
         s.vectorize(
             #[inline(always)]
-            || {
+            move || {
                 let (seed, out) = row.split_at_mut(1);
                 let mut carry = u8x16::splat(s, seed[0]);
                 let (blocks, tail) = res.as_chunks::<16>();
@@ -417,7 +413,7 @@ impl<S: Backend> LosslessOps for S {
         let s = S::detected();
         s.vectorize(
             #[inline(always)]
-            || {
+            move || {
                 let lut = u8x16::load_array_ref(s, palette);
                 let (blocks, tail) = dst.as_chunks_mut::<32>();
                 let n = blocks.len() * 16;
@@ -460,7 +456,7 @@ mod dispatch {
         } else {
             S::detected().vectorize(
                 #[inline(always)]
-                || (Vp8lDsp::scalar().pred_add[MODE])(plane, out, up, n),
+                move || (Vp8lDsp::scalar().pred_add[MODE])(plane, out, up, n),
             );
         }
     }
@@ -474,7 +470,7 @@ mod dispatch {
         }
         S::detected().vectorize(
             #[inline(always)]
-            || (Vp8lDsp::scalar().pred_green[MODE])(row, above, res),
+            move || (Vp8lDsp::scalar().pred_green[MODE])(row, above, res),
         );
     }
 
@@ -527,20 +523,20 @@ mod dispatch {
             map_color32: |row, pal| {
                 S::detected().vectorize(
                     #[inline(always)]
-                    || k::map_color32_pixels(row, pal),
+                    move || k::map_color32_pixels(row, pal),
                 )
             },
             color_row: S::color,
             extract_green: |dst, src| {
                 S::detected().vectorize(
                     #[inline(always)]
-                    || k::extract_green(dst, src),
+                    move || k::extract_green(dst, src),
                 )
             },
             add_green: |row| {
                 S::detected().vectorize(
                     #[inline(always)]
-                    || k::add_green(row),
+                    move || k::add_green(row),
                 )
             },
             blend_row_argb: S::blend::<false>,

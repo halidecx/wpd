@@ -84,7 +84,7 @@ pub fn upsample<S: Backend, const L: usize>(
     let s = S::detected();
     s.vectorize(
         #[inline(always)]
-        || {
+        move || {
             for x in (0..blocks * UPSAMPLE_BLOCK).step_by(16) {
                 let c = x / 2;
                 let [tu, bu] = interpolate(s, &src.top_u[c..], &src.cur_u[c..]);
@@ -109,8 +109,11 @@ pub fn point<S: Backend, const L: usize, const SUB: usize>(
     let s = S::detected();
     s.vectorize(
         #[inline(always)]
-        || {
-            let n = (dst.len() / bpp(L)).min(y.len()) / 16 * 16;
+        move || {
+            let count = (dst.len() / bpp(L))
+                .min(y.len())
+                .min(u.len().min(v.len()).saturating_mul(SUB));
+            let n = count / 16 * 16;
             for x in (0..n).step_by(16) {
                 let chroma = |plane: &[u8]| {
                     if SUB == 2 {
@@ -130,7 +133,7 @@ pub fn point<S: Backend, const L: usize, const SUB: usize>(
                     &mut dst[x * bpp(L)..],
                 );
             }
-            let dst = &mut dst[n * bpp(L)..];
+            let dst = &mut dst[n * bpp(L)..count * bpp(L)];
             if SUB == 2 {
                 yuv420_row::<L>(dst, &y[n..], &u[n / 2..], &v[n / 2..]);
             } else {

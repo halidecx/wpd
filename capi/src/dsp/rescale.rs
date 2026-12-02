@@ -152,27 +152,35 @@ import_tramp!(import_row_shrink_c, k::import_row_shrink);
 export_expand_tramp!(export_row_expand_c, k::export_row_expand);
 export_shrink_tramp!(export_row_shrink_c, k::export_row_shrink);
 
-#[cfg(feature = "asm")]
-use wpd::{simd::rescale as simd, simd::Backend};
+#[cfg(all(
+    feature = "asm",
+    any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod accelerated {
+    use super::*;
+    use wpd::{simd::rescale as simd, simd::Backend};
 
-#[cfg(feature = "asm")]
-import_tramp!(import_expand<S: Backend>, simd::import_row_expand::<S>);
-#[cfg(feature = "asm")]
-import_tramp!(import_shrink<S: Backend>, simd::import_row_shrink::<S>);
-#[cfg(feature = "asm")]
-export_expand_tramp!(export_expand<S: Backend>, simd::export_row_expand::<S>);
-#[cfg(feature = "asm")]
-export_shrink_tramp!(export_shrink<S: Backend>, simd::export_row_shrink::<S>);
+    import_tramp!(import_expand<S: Backend>, simd::import_row_expand::<S>);
+    import_tramp!(import_shrink<S: Backend>, simd::import_row_shrink::<S>);
+    export_expand_tramp!(export_expand<S: Backend>, simd::export_row_expand::<S>);
+    export_shrink_tramp!(export_shrink<S: Backend>, simd::export_row_shrink::<S>);
 
-impl WPDRESCALEDSP {
-    pub(crate) fn new() -> Self {
-        #[cfg(feature = "asm")]
-        if let Some(table) = wpd::with_simd_backend!(wpd::cpu::flags(), |S| Self {
+    pub(super) fn table<S: Backend>() -> WPDRESCALEDSP {
+        WPDRESCALEDSP {
             import_row_expand: import_expand::<S>,
             import_row_shrink: import_shrink::<S>,
             export_row_expand: export_expand::<S>,
             export_row_shrink: export_shrink::<S>,
-        }) {
+        }
+    }
+}
+
+impl WPDRESCALEDSP {
+    pub(crate) fn new() -> Self {
+        #[cfg(feature = "asm")]
+        if let Some(table) =
+            wpd::with_simd_backend!(wpd::cpu::flags(), |S| accelerated::table::<S>())
+        {
             return table;
         }
 
