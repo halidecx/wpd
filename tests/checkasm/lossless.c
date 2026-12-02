@@ -226,6 +226,11 @@ static uint32_t map_sample(int regime, int x, uint32_t *run, int *left) {
     }
 }
 
+/* Keep the same source indices across repeated in-place benchmark calls. */
+static void preserve_palette_indices(uint32_t *palette) {
+    for (int x = 0; x < 256; x++) ((uint8_t *)&palette[x])[2] = (uint8_t)x;
+}
+
 static void check_map_color32(WPDLosslessDSP *dsp) {
     LOCAL_ALIGNED_16(uint32_t, palette, [256]);
     LOCAL_ALIGNED_16(uint8_t, src, [4 * MAP_BUF]);
@@ -261,7 +266,8 @@ static void check_map_color32(WPDLosslessDSP *dsp) {
                     fail();
             }
         }
-        bench_new(dst1, src, palette, MAP_PIXELS);
+        preserve_palette_indices(palette);
+        bench_new(src, src, palette, MAP_PIXELS);
     }
 }
 
@@ -585,8 +591,9 @@ static void check_map_regimes(WPDLosslessDSP *dsp) {
                 (uint8_t *)dst1, (const uint8_t *)src, palette, MAP_PIXELS);
             if (memcmp(dst0, dst1, sizeof(dst0)))
                 fail();
+            preserve_palette_indices(palette);
             bench_new(
-                (uint8_t *)dst1, (const uint8_t *)src, palette, MAP_PIXELS);
+                (uint8_t *)src, (const uint8_t *)src, palette, MAP_PIXELS);
         }
     }
 }
