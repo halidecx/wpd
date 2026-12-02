@@ -395,6 +395,16 @@ pub struct Vp8Dsp {
 }
 
 pub trait FilterOps: super::Platform {
+    fn dc_four<const UV: bool>(p: &mut [u8], s: usize, block: &mut [[i16; 16]; 4]) {
+        for (i, b) in block.iter_mut().enumerate() {
+            let offset = if UV {
+                4 * s * (i / 2) + 4 * (i % 2)
+            } else {
+                4 * i
+            };
+            idct_dc_add(&mut p[offset..], s, b);
+        }
+    }
     fn transform(dst: &mut [u8], stride: usize, block: &mut [i16; 16]) {
         idct_add(dst, stride, block);
     }
@@ -410,6 +420,12 @@ pub trait FilterOps: super::Platform {
         hev: i32,
     ) {
         loop_filter::<N, V, INNER>(buf, stride, e, i, hev);
+    }
+    fn simple_four<const V: bool>(buf: &mut [u8], stride: usize, e: i32, be: i32) {
+        let step = if V { 4 * stride } else { 4 };
+        for (k, t) in [e, be, be, be].into_iter().enumerate() {
+            Self::simple::<V>(&mut buf[k * step..], stride, t);
+        }
     }
     fn simple<const V: bool>(buf: &mut [u8], stride: usize, e: i32) {
         loop_filter_simple::<V>(buf, stride, e);
@@ -450,12 +466,7 @@ fn idct_dc_add4y_c<B: FilterOps>(
     s: usize,
     block: &mut [[i16; 16]; 4],
 ) {
-    for (i, b) in block.iter_mut().enumerate() {
-        B::run(
-            #[inline(always)]
-            || idct_dc_add(&mut p[o + 4 * i..], s, b),
-        );
-    }
+    B::dc_four::<false>(&mut p[o..], s, block);
 }
 
 fn idct_dc_add4uv_c<B: FilterOps>(
@@ -464,12 +475,7 @@ fn idct_dc_add4uv_c<B: FilterOps>(
     s: usize,
     block: &mut [[i16; 16]; 4],
 ) {
-    for (i, b) in block.iter_mut().enumerate() {
-        B::run(
-            #[inline(always)]
-            || idct_dc_add(&mut p[o + 4 * s * (i / 2) + 4 * (i % 2)..], s, b),
-        );
-    }
+    B::dc_four::<true>(&mut p[o..], s, block);
 }
 
 macro_rules! lf_c {
@@ -579,17 +585,11 @@ uv_mb_c!(h8uv_mb_c, h8uv_c, h8uv_inner_c, |_| 4);
 uv_mb_c!(v8uv_mb_c, v8uv_c, v8uv_inner_c, |s: usize| 4 * s);
 
 fn h_simple_mb_c<B: FilterOps>(p: &mut [u8], o: usize, s: usize, e: i32, be: i32) {
-    h_simple_c::<B>(p, o, s, e);
-    h_simple_c::<B>(p, o + 4, s, be);
-    h_simple_c::<B>(p, o + 8, s, be);
-    h_simple_c::<B>(p, o + 12, s, be);
+    B::simple_four::<false>(&mut p[o - 2..], s, e, be);
 }
 
 fn v_simple_mb_c<B: FilterOps>(p: &mut [u8], o: usize, s: usize, e: i32, be: i32) {
-    v_simple_c::<B>(p, o, s, e);
-    v_simple_c::<B>(p, o + 4 * s, s, be);
-    v_simple_c::<B>(p, o + 8 * s, s, be);
-    v_simple_c::<B>(p, o + 12 * s, s, be);
+    B::simple_four::<true>(&mut p[o - 2 * s..], s, e, be);
 }
 
 impl Vp8Dsp {

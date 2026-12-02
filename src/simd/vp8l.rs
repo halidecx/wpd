@@ -215,6 +215,14 @@ fn blend<S: Simd, const PRE: bool>(s: S, dst: &mut [u8], src: &[u8]) {
             continue;
         }
         let bottom = u8x32::load_array_ref(s, d).bitcast::<u32x8<S>>();
+        let opaque = a.simd_eq(255);
+        if !PRE && (opaque | a.simd_eq(0)).all_true() {
+            opaque
+                .select(top, bottom)
+                .bitcast::<u8x32<S>>()
+                .store_slice(d);
+            continue;
+        }
         let inv = u32x8::splat(s, 256) - a;
         let result = if PRE {
             let mut result = u32x8::splat(s, 0);
@@ -318,6 +326,66 @@ impl<S: Backend> LosslessOps for S {
         )
     }
 
+    fn green_select(row: &mut [u8], above: &[u8], res: &[u32]) {
+        let s = S::detected();
+        s.vectorize(
+            #[inline(always)]
+            || {
+                let mut left = row[0];
+                let (blocks, tail) = res.as_chunks::<16>();
+                for (k, b) in blocks.iter().enumerate() {
+                    let x = k * 16;
+                    let [_, _, g, _] = u8x16::load_four_interleaved(s, b.as_bytes());
+                    let t = u8x16::from_slice(s, &above[x + 1..x + 17]);
+                    let tl = u8x16::from_slice(s, &above[x..x + 16]);
+                    let d = t.max(tl) - t.min(tl);
+                    let top = t + g;
+                    let prev = u8x16::splat(s, left).slide::<15>(top);
+                    let value = if (prev.max(tl) - prev.min(tl)).simd_le(d).all_true() {
+                        top
+                    } else {
+                        let zero = u8x16::splat(s, 0);
+                        let mut scan = g + zero.slide::<15>(g);
+                        scan += zero.slide::<14>(scan);
+                        scan += zero.slide::<12>(scan);
+                        scan += zero.slide::<8>(scan);
+                        scan += left;
+                        let prev = u8x16::splat(s, left).slide::<15>(scan);
+                        if (prev.max(tl) - prev.min(tl)).simd_gt(d).all_true() {
+                            scan
+                        } else {
+                            let mut r = g.to_array();
+                            let limit = d.to_array();
+                            for j in 0..16 {
+                                let pick = if left.abs_diff(above[x + j]) <= limit[j] {
+                                    above[x + j + 1]
+                                } else {
+                                    left
+                                };
+                                left = pick.wrapping_add(r[j]);
+                                r[j] = left;
+                            }
+                            u8x16::load_array(s, r)
+                        }
+                    };
+                    value.store_slice(&mut row[x + 1..x + 17]);
+                    left = value.to_array()[15];
+                }
+                let n = blocks.len() * 16;
+                for (j, r) in tail.iter().enumerate() {
+                    let top = above[n + j + 1];
+                    let tl = above[n + j];
+                    let p = if left.abs_diff(tl) <= top.abs_diff(tl) {
+                        top
+                    } else {
+                        left
+                    };
+                    left = p.wrapping_add(r.to_ne_bytes()[2]);
+                    row[n + j + 1] = left;
+                }
+            },
+        );
+    }
     fn green_left(row: &mut [u8], res: &[u32]) {
         let s = S::detected();
         s.vectorize(
@@ -390,6 +458,9 @@ fn predict<S: Backend, const MODE: usize>(
 }
 
 fn green<S: Backend, const MODE: usize>(row: &mut [u8], above: &[u8], res: &[u32]) {
+    if MODE == 11 {
+        return S::green_select(row, above, res);
+    }
     if MODE == 1 {
         return S::green_left(row, res);
     }

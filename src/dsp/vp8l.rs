@@ -710,6 +710,9 @@ impl Default for Vp8lDsp {
 }
 
 pub trait LosslessOps: super::Platform {
+    fn green_select(row: &mut [u8], above: &[u8], res: &[u32]) {
+        pred_green_11(row, above, res)
+    }
     fn green_left(row: &mut [u8], res: &[u32]) {
         pred_green_1(row, &[], res);
     }

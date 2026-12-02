@@ -814,6 +814,18 @@ fn premultiply_row_4444_swapped(row: &mut [u8]) {
 }
 
 pub trait YuvOps: super::Platform {
+    fn point<const L: usize, const SUB: usize>(
+        dst: &mut [u8],
+        y: &[u8],
+        u: &[u8],
+        v: &[u8],
+    ) {
+        if SUB == 2 {
+            yuv420_row::<L>(dst, y, u, v)
+        } else {
+            yuv444_row::<L>(dst, y, u, v)
+        }
+    }
     fn upsample<const L: usize>(
         src: &UpsampleSrc<'_>,
         dst: &mut UpsampleDst<'_>,
@@ -831,6 +843,14 @@ impl YuvOps for super::Scalar {
 }
 #[cfg(feature = "asm")]
 impl<S: crate::simd::Backend> YuvOps for S {
+    fn point<const L: usize, const SUB: usize>(
+        dst: &mut [u8],
+        y: &[u8],
+        u: &[u8],
+        v: &[u8],
+    ) {
+        crate::simd::yuv::point::<S, L, SUB>(dst, y, u, v)
+    }
     fn upsample<const L: usize>(
         src: &UpsampleSrc<'_>,
         dst: &mut UpsampleDst<'_>,
@@ -878,18 +898,18 @@ impl YuvDsp {
             ],
             upsample_overlap: [false; LAYOUT_NB],
             yuv444_row: [
-                kernel!(yuv444_row::<LAYOUT_ARGB>, dst, y, u, v),
-                kernel!(yuv444_row::<LAYOUT_RGBA>, dst, y, u, v),
-                kernel!(yuv444_row::<LAYOUT_BGRA>, dst, y, u, v),
-                kernel!(yuv444_row::<LAYOUT_RGB>, dst, y, u, v),
-                kernel!(yuv444_row::<LAYOUT_BGR>, dst, y, u, v),
+                B::point::<LAYOUT_ARGB, 1>,
+                B::point::<LAYOUT_RGBA, 1>,
+                B::point::<LAYOUT_BGRA, 1>,
+                B::point::<LAYOUT_RGB, 1>,
+                B::point::<LAYOUT_BGR, 1>,
             ],
             yuv420_row: [
-                kernel!(yuv420_row::<LAYOUT_ARGB>, dst, y, u, v),
-                kernel!(yuv420_row::<LAYOUT_RGBA>, dst, y, u, v),
-                kernel!(yuv420_row::<LAYOUT_BGRA>, dst, y, u, v),
-                kernel!(yuv420_row::<LAYOUT_RGB>, dst, y, u, v),
-                kernel!(yuv420_row::<LAYOUT_BGR>, dst, y, u, v),
+                B::point::<LAYOUT_ARGB, 2>,
+                B::point::<LAYOUT_RGBA, 2>,
+                B::point::<LAYOUT_BGRA, 2>,
+                B::point::<LAYOUT_RGB, 2>,
+                B::point::<LAYOUT_BGR, 2>,
             ],
             dispatch_alpha_first: kernel!(dispatch_alpha_first, dst, src),
             dispatch_alpha_last: kernel!(dispatch_alpha_last, dst, src),
