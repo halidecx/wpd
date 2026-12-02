@@ -251,24 +251,6 @@ macro_rules! row_tramp {
 }
 
 /* One row in place, plus whatever fixed argument selects the variant. */
-macro_rules! inplace_tramp {
-    ($name:ident, $kernel:ident, $bpp:literal, $extra:expr) => {
-        unsafe extern "C" fn $name<B: Platform>(row: *mut u8, n: c_int) {
-            let Some(n) = count(n) else {
-                return;
-            };
-
-            // SAFETY: the caller (checkasm) passes `row` writable for
-            // `$bpp * n` bytes.
-            let row = unsafe { slice::from_raw_parts_mut(row, $bpp * n) };
-            B::run(
-                #[inline(always)]
-                || k::$kernel(row, $extra),
-            );
-        }
-    };
-}
-
 macro_rules! yuv_row_tramp {
     ($name:ident, $layout:expr, $chroma:literal) => {
         unsafe extern "C" fn $name<B: k::YuvOps>(
@@ -321,10 +303,18 @@ row_tramp!(pack_rgba4444_c, pack_rgba4444, 2, 4);
 row_tramp!(pack_bgra4444_c, pack_bgra4444, 2, 4);
 row_tramp!(argb_to_y_c, argb_to_y, 1, 4);
 
-inplace_tramp!(premultiply_row_4444_c, premultiply_row_4444, 2, false);
-inplace_tramp!(premultiply_row_4444_swap_c, premultiply_row_4444, 2, true);
+unsafe extern "C" fn premultiply_row_4444_c<B: k::YuvOps, const SWAP: bool>(
+    row: *mut u8,
+    n: c_int,
+) {
+    let Some(n) = count(n) else {
+        return;
+    };
+    // SAFETY: checkasm provides two writable bytes per packed pixel.
+    B::premultiply_4444::<SWAP>(unsafe { slice::from_raw_parts_mut(row, 2 * n) });
+}
 
-unsafe extern "C" fn premultiply_row_c<B: Platform>(
+unsafe extern "C" fn premultiply_row_c<B: k::YuvOps>(
     rgba: *mut u8,
     alpha_first: c_int,
     n: c_int,
@@ -336,10 +326,7 @@ unsafe extern "C" fn premultiply_row_c<B: Platform>(
     // pixels.
     let row = unsafe { slice::from_raw_parts_mut(rgba, 4 * n) };
 
-    B::run(
-        #[inline(always)]
-        || k::premultiply_row(row, alpha_first != 0),
-    );
+    B::premultiply_packed(row, alpha_first != 0);
 }
 
 unsafe extern "C" fn multiply_row_c<B: Platform>(
@@ -491,8 +478,8 @@ impl WPDYUVDSP {
             pack_bgr565: pack_bgr565_c::<B>,
             pack_bgra4444: pack_bgra4444_c::<B>,
             premultiply_row: premultiply_row_c::<B>,
-            premultiply_row_4444: premultiply_row_4444_c::<B>,
-            premultiply_row_4444_swap: premultiply_row_4444_swap_c::<B>,
+            premultiply_row_4444: premultiply_row_4444_c::<B, false>,
+            premultiply_row_4444_swap: premultiply_row_4444_c::<B, true>,
             argb_to_y: argb_to_y_c::<B>,
             argb_to_yuv444: argb_to_yuv444_c::<B>,
             argb_to_uv: argb_to_uv_c::<B>,

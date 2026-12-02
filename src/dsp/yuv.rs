@@ -813,18 +813,14 @@ pub struct YuvDsp {
     pub argb_to_uv: ArgbToUvFn,
 }
 
-#[inline(always)]
-fn premultiply_row_4444_plain(row: &mut [u8]) {
-    premultiply_row_4444(row, false);
-}
-
-#[inline(always)]
-fn premultiply_row_4444_swapped(row: &mut [u8]) {
-    premultiply_row_4444(row, true);
-}
-
 pub trait YuvOps: super::Platform {
     const BLOCK_OVERLAP: bool = false;
+    fn premultiply_packed(row: &mut [u8], first: bool) {
+        premultiply_row(row, first);
+    }
+    fn premultiply_4444<const SWAP: bool>(row: &mut [u8]) {
+        premultiply_row_4444(row, SWAP);
+    }
     fn premultiply_argb(row: &mut [u8], inverse: bool) {
         premultiply_argb_row(row, inverse);
     }
@@ -904,6 +900,16 @@ impl YuvOps for super::Scalar {
 #[cfg(feature = "asm")]
 impl<S: crate::simd::Backend> YuvOps for S {
     const BLOCK_OVERLAP: bool = true;
+    fn premultiply_packed(row: &mut [u8], first: bool) {
+        if first {
+            crate::simd::yuv::premultiply_packed::<S, true>(row);
+        } else {
+            crate::simd::yuv::premultiply_packed::<S, false>(row);
+        }
+    }
+    fn premultiply_4444<const SWAP: bool>(row: &mut [u8]) {
+        crate::simd::yuv::premultiply_4444::<S, SWAP>(row);
+    }
     fn premultiply_argb(row: &mut [u8], inverse: bool) {
         crate::simd::yuv::premultiply_argb::<S>(row, inverse);
     }
@@ -1008,9 +1014,9 @@ impl YuvDsp {
             pack_rgba4444: kernel!(pack_rgba4444, dst, src),
             pack_bgr565: kernel!(pack_bgr565, dst, src),
             pack_bgra4444: kernel!(pack_bgra4444, dst, src),
-            premultiply_row: kernel!(premultiply_row, rgba, alpha_first),
-            premultiply_row_4444: kernel!(premultiply_row_4444_plain, row),
-            premultiply_row_4444_swap: kernel!(premultiply_row_4444_swapped, row),
+            premultiply_row: B::premultiply_packed,
+            premultiply_row_4444: B::premultiply_4444::<false>,
+            premultiply_row_4444_swap: B::premultiply_4444::<true>,
             multiply_row: kernel!(multiply_row, plane, alpha, inverse),
             premultiply_argb_row: B::premultiply_argb,
             argb_to_y: kernel!(argb_to_y, y, argb),

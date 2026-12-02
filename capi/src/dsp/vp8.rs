@@ -464,19 +464,37 @@ pub unsafe extern "C" fn ff_vp8dsp_init(c: *mut VP8DSPContext) {
         }
     }
     #[cfg(feature = "asm")]
-    let table = wpd::with_simd_backend!(wpd::cpu::flags(), |S| {
-        let mut table = table::<S, <S as wpd::simd::Backend>::Block>();
-        table.vp8_loop_filter16y = tiled::<S>;
-        table.vp8_loop_filter8uv = tiled_uv::<S>;
-        table
+    let flags = wpd::cpu::flags();
+    #[cfg(feature = "asm")]
+    let table = wpd::with_simd_backend!(flags, |S| {
+        let mut selected = table::<S, <S as wpd::simd::Backend>::Block>();
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        if !flags.contains(wpd::cpu::CpuFlags::SSE2) {
+            selected = table::<S, Scalar>();
+        }
+        selected.vp8_loop_filter16y = tiled::<S>;
+        selected.vp8_loop_filter8uv = tiled_uv::<S>;
+        selected
     })
     .unwrap_or_else(table::<Scalar, Scalar>);
+    #[cfg(all(feature = "asm", any(target_arch = "x86", target_arch = "x86_64")))]
+    let table = {
+        use wpd::cpu::CpuFlags;
+        if flags.contains(CpuFlags::SSE41) && !flags.contains(CpuFlags::SSE2) {
+            VP8DSPContext {
+                vp8_luma_dc_wht: luma_dc_wht_c::<wpd::simd::Sse2>,
+                vp8_idct_dc_add: idct_dc_add_c::<wpd::simd::Sse2>,
+                ..table
+            }
+        } else {
+            table
+        }
+    };
     #[cfg(not(feature = "asm"))]
     let table = table::<Scalar, Scalar>();
     #[cfg(all(feature = "asm", target_arch = "arm"))]
     let table = {
         use wpd::cpu::CpuFlags;
-        let flags = wpd::cpu::flags();
         let mut table = table;
         if flags.contains(CpuFlags::NEON) || flags.contains(CpuFlags::ARMV6) {
             table.vp8_luma_dc_wht = luma_dc_wht_c::<wpd::simd::Fallback>;

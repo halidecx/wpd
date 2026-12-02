@@ -295,6 +295,33 @@ mod tests {
         assert_eq!(dc, [0; 16]);
     }
 
+    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    #[test]
+    fn sparse_masks_select_each_x86_transform_independently() {
+        use crate::cpu::CpuFlags as F;
+        for (flags, wht, single, four) in [
+            (F::AVX2, 5000, 255, 255),
+            (F::SSE41, -3192, 0, 255),
+            (F::SSE41.union(F::AVX2), -3192, 0, 255),
+            (F::SSE2, -3192, 0, 0),
+        ] {
+            let dsp = Vp8Dsp::for_flags(flags);
+            let mut dc = [0; 16];
+            dc[..2].fill(20000);
+            let mut blocks = [[0; 16]; 16];
+            (dsp.luma_dc_wht)(&mut blocks, &mut dc);
+            assert_eq!(blocks[0][0], wht);
+            let mut coeff = [0; 16];
+            coeff[0] = i16::MAX;
+            let mut coeffs = [coeff; 4];
+            let mut pixels = [128; 64];
+            (dsp.idct_dc_add)(&mut pixels, 0, 4, &mut coeff);
+            assert_eq!(pixels[0], single);
+            (dsp.idct_dc_add4y)(&mut pixels, 0, 16, &mut coeffs);
+            assert_eq!(pixels[0], four);
+        }
+    }
+
     #[test]
     fn dc_wht_preserves_ac_coefficients_for_every_dc_value() {
         for coefficient in i16::MIN..=i16::MAX {
@@ -664,10 +691,17 @@ impl Vp8Dsp {
     }
 
     pub fn new() -> Self {
-        #[cfg(all(feature = "asm", target_arch = "arm"))]
+        #[cfg(feature = "asm")]
+        return Self::for_flags(crate::cpu::flags());
+        #[cfg(not(feature = "asm"))]
+        Self::scalar()
+    }
+
+    #[cfg(feature = "asm")]
+    fn for_flags(flags: crate::cpu::CpuFlags) -> Self {
+        #[cfg(target_arch = "arm")]
         {
             use crate::cpu::CpuFlags;
-            let flags = crate::cpu::flags();
             if flags.contains(CpuFlags::ARMV6) || flags.contains(CpuFlags::NEON) {
                 let mut dsp = Self::scalar();
                 dsp.idct_add = if flags.contains(CpuFlags::NEON) {
@@ -679,16 +713,30 @@ impl Vp8Dsp {
                 return dsp;
             }
         }
-        #[cfg(feature = "asm")]
-        if let Some(table) = crate::with_simd_backend!(crate::cpu::flags(), |S| {
+        let table = crate::with_simd_backend!(flags, |S| {
             let mut table = Self::table::<S, <S as crate::simd::Backend>::Block>();
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            if !flags.contains(crate::cpu::CpuFlags::SSE2) {
+                table = Self::table::<S, super::Scalar>();
+            }
             table.loop_filter16y = Some(crate::simd::vp8::luma::<S>);
             table.loop_filter8uv = Some(crate::simd::vp8::chroma::<S>);
             table
-        }) {
-            return table;
+        })
+        .unwrap_or_else(Self::scalar);
+        // Numeric masks select each instruction set independently. SSE4.1
+        // supplied just these two transforms when SSE2 was masked out.
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        if flags.contains(crate::cpu::CpuFlags::SSE41)
+            && !flags.contains(crate::cpu::CpuFlags::SSE2)
+        {
+            return Self {
+                luma_dc_wht: wht_c::<crate::simd::Sse2>,
+                idct_dc_add: idct_dc_add_c::<crate::simd::Sse2>,
+                ..table
+            };
         }
-        Self::scalar()
+        table
     }
 }
 

@@ -187,6 +187,16 @@ static void check_premultiply_row_4444(premultiply_4444_row_func func,
             if (memcmp(rgba0, rgba1, sizeof(rgba0)))
                 fail();
         }
+        for (int hi = 0; hi < 256; hi++) {
+            for (int lo = 0; lo < 256; lo++) {
+                rgba0[2 * lo] = rgba1[2 * lo] = (uint8_t)lo;
+                rgba0[2 * lo + 1] = rgba1[2 * lo + 1] = (uint8_t)hi;
+            }
+            call_ref(rgba0, 256);
+            call_new(rgba1, 256);
+            if (memcmp(rgba0, rgba1, 2 * 256))
+                fail();
+        }
         bench_new(rgba1, MAX_PIXELS);
     }
 }
@@ -330,6 +340,20 @@ static void check_premultiply_row(WPDYUVDSP *dsp) {
                     if (memcmp(argb0, argb1, sizeof(argb0)))
                         fail();
                 }
+
+        for (int first = 0; first < 2; first++) {
+            for (int a = 0; a < 256; a++) {
+                for (int c = 0; c < 256; c++) {
+                    memset(argb0 + 4 * c, c, 4);
+                    argb0[4 * c + (first ? 0 : 3)] = (uint8_t)a;
+                }
+                memcpy(argb1, argb0, 4 * 256);
+                call_ref(argb0, first, 256);
+                call_new(argb1, first, 256);
+                if (memcmp(argb0, argb1, 4 * 256))
+                    fail();
+            }
+        }
 
         for (int x = 0; x < 4 * MAX_PIXELS; x += 4) {
             WPD_WN32A(argb1 + x, rnd());

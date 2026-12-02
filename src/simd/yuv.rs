@@ -4,6 +4,78 @@ use fearless_simd::{i16x16, i16x8, prelude::*, u16x16, u16x8, u8x16};
 use crate::dsp::yuv::{bpp, UpsampleDst, UpsampleSrc, UPSAMPLE_BLOCK};
 use crate::simd::Backend;
 
+#[inline(always)]
+fn scale_channels<S: Simd, const BIAS: u16, const FIRST: bool>(
+    pixels: fearless_simd::u32x8<S>,
+) -> fearless_simd::u32x8<S> {
+    use fearless_simd::u32x8;
+    let shift = if FIRST == cfg!(target_endian = "little") {
+        0
+    } else {
+        24
+    };
+    let alpha = (pixels >> shift) & 255;
+    let weight = (alpha | (alpha << 16)).bitcast::<u16x16<S>>();
+    let words = pixels.bitcast::<u16x16<S>>();
+    // Bias 1 truncates the byte product divided by 255; bias 128 rounds it.
+    let scale = |x: u16x16<S>| {
+        let t = x * weight + BIAS;
+        (t + (t >> 8)) >> 8
+    };
+    let scaled = (scale(words & 255) | (scale(words >> 8) << 8)).bitcast::<u32x8<S>>();
+    (scaled & !(255 << shift)) | (alpha << shift)
+}
+
+pub fn premultiply_packed<S: Backend, const FIRST: bool>(row: &mut [u8]) {
+    use fearless_simd::{u32x8, u8x32};
+    let s = S::detected();
+    s.vectorize(
+        #[inline(always)]
+        || {
+            let (blocks, tail) = row.as_chunks_mut::<32>();
+            for block in blocks {
+                let pixels = u8x32::load_array_ref(s, block).bitcast::<u32x8<S>>();
+                scale_channels::<S, 1, FIRST>(pixels)
+                    .bitcast::<u8x32<S>>()
+                    .store_slice(block);
+            }
+            crate::dsp::yuv::premultiply_row(tail, FIRST);
+        },
+    );
+}
+
+pub fn premultiply_4444<S: Backend, const SWAP: bool>(row: &mut [u8]) {
+    use fearless_simd::u8x32;
+    let s = S::detected();
+    s.vectorize(
+        #[inline(always)]
+        || {
+            let order = |v: u16x16<S>| {
+                if SWAP != cfg!(target_endian = "little") {
+                    (v << 8) | (v >> 8)
+                } else {
+                    v
+                }
+            };
+            let (blocks, tail) = row.as_chunks_mut::<32>();
+            for block in blocks {
+                let pixels =
+                    order(u8x32::load_array_ref(s, block).bitcast::<u16x16<S>>());
+                let alpha = pixels & 15;
+                // For a product of two nibbles (0..=225), multiplying by 145
+                // and shifting 11 gives the high output nibble of the original
+                // fixed-point expression: product * 17 * 0x1111 >> 20.
+                let weight = alpha * 145;
+                let channel = |shift| (((pixels >> shift) & 15) * weight) >> 11;
+                let result =
+                    (channel(12) << 12) | (channel(8) << 8) | (channel(4) << 4) | alpha;
+                order(result).bitcast::<u8x32<S>>().store_slice(block);
+            }
+            crate::dsp::yuv::premultiply_row_4444(tail, SWAP);
+        },
+    );
+}
+
 pub fn premultiply_argb<S: Backend>(row: &mut [u8], inverse: bool) {
     use fearless_simd::{u32x8, u8x32};
     let s = S::detected();
@@ -34,19 +106,9 @@ pub fn premultiply_argb<S: Backend>(row: &mut [u8], inverse: bool) {
             }
             for bytes in chunks {
                 let pixels = u8x32::load_array(s, *bytes).bitcast::<u32x8<S>>();
-                let alpha = pixels & 255;
-                let weight = (alpha | (alpha << 16)).bitcast::<u16x16<S>>();
-                let words = pixels.bitcast::<u16x16<S>>();
-                // Rounded division by 255, exact for every byte product.
-                let scale = |x: u16x16<S>| {
-                    let t = x * weight + 128;
-                    (t + (t >> 8)) >> 8
-                };
-                let scaled = (scale(words & 255) | (scale(words >> 8) << 8))
-                    .bitcast::<u32x8<S>>();
-                *bytes = ((scaled & 0xffffff00) | alpha)
+                scale_channels::<S, 128, true>(pixels)
                     .bitcast::<u8x32<S>>()
-                    .to_array();
+                    .store_slice(bytes);
             }
             crate::dsp::yuv::premultiply_argb_row(tail, false);
         },
@@ -108,18 +170,34 @@ fn pixels<S: Backend, const L: usize>(
     let g = clip(yy + 8708 - product(u, 6419) - product(v, 13320));
     // The blue sum can exceed i16::MAX. Every such value clips to 255.
     let b = clip(yy.saturating_add(product(u, 33050) - 17685));
-    if bpp(L) == 4 && cfg!(target_arch = "x86_64") && S::BYTE_SHUFFLE {
+    if cfg!(target_arch = "x86_64") && S::BYTE_SHUFFLE {
         use zerocopy::IntoBytes;
         // Each word holds two channels. Interleaving words packs sixteen
         // pixels directly into two AVX2 stores.
         let (lo, hi) = match L {
             0 => ((r << 8) | 255, g | (b << 8)),
-            1 => (r | (g << 8), b | 0xff00),
+            1 | 3 => (r | (g << 8), b | 0xff00),
             _ => (b | (g << 8), r | 0xff00),
         };
         let (first, last) = lo.interleave(hi);
-        dst[..32].copy_from_slice(first.to_array().as_bytes());
-        dst[32..64].copy_from_slice(last.to_array().as_bytes());
+        if bpp(L) == 4 {
+            dst[..32].copy_from_slice(first.to_array().as_bytes());
+            dst[32..64].copy_from_slice(last.to_array().as_bytes());
+        } else {
+            // Four RGB pixels occupy twelve bytes. The next group replaces the
+            // four spare bytes of each wide store; the final store is exact.
+            let indices = u8x16::load_array(
+                s,
+                [0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 0, 0, 0, 0],
+            );
+            let (a, b) = first.split();
+            let (c, d) = last.split();
+            let pack = |v: u16x8<S>| v.bitcast::<u8x16<S>>().swizzle_dyn(indices);
+            pack(a).store_slice(&mut dst[..16]);
+            pack(b).store_slice(&mut dst[12..28]);
+            pack(c).store_slice(&mut dst[24..40]);
+            dst[36..48].copy_from_slice(&pack(d).to_array()[..12]);
+        }
         return;
     }
     let narrow = |v: u16x16<S>| {
