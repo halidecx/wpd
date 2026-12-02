@@ -6,7 +6,7 @@
   <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
    <cc:Work>
     <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
-    <dc:date>2026-12-01T22:31:16.648792</dc:date>
+    <dc:date>2026-12-01T22:36:58.513366</dc:date>
     <dc:format>image/svg+xml</dc:format>
     <dc:creator>
      <cc:Agent>
@@ -43,7 +43,7 @@ L 541.354576 108.366821
 L 541.354576 94.025455 
 L 200.88 94.025455 
 z
-" clip-path="url(#p6e829ac479)" style="fill: #307d68"/>
+" clip-path="url(#p2aef007fde)" style="fill: #307d68"/>
    </g>
    <g id="patch_4">
     <path d="M 200.88 138.880366 
@@ -51,7 +51,7 @@ L 541.354576 138.880366
 L 541.354576 124.539 
 L 200.88 124.539 
 z
-" clip-path="url(#p6e829ac479)" style="fill: #307d68"/>
+" clip-path="url(#p2aef007fde)" style="fill: #307d68"/>
    </g>
    <g id="patch_5">
     <path d="M 200.88 169.393911 
@@ -59,7 +59,7 @@ L 541.354576 169.393911
 L 541.354576 155.052544 
 L 200.88 155.052544 
 z
-" clip-path="url(#p6e829ac479)" style="fill: #307d68"/>
+" clip-path="url(#p2aef007fde)" style="fill: #307d68"/>
    </g>
    <g id="patch_6">
     <path d="M 200.88 199.907456 
@@ -67,7 +67,7 @@ L 541.354576 199.907456
 L 541.354576 185.566089 
 L 200.88 185.566089 
 z
-" clip-path="url(#p6e829ac479)" style="fill: #307d68"/>
+" clip-path="url(#p2aef007fde)" style="fill: #307d68"/>
    </g>
    <g id="patch_7">
     <path d="M 200.88 230.421 
@@ -75,7 +75,7 @@ L 541.354576 230.421
 L 541.354576 216.079634 
 L 200.88 216.079634 
 z
-" clip-path="url(#p6e829ac479)" style="fill: #307d68"/>
+" clip-path="url(#p2aef007fde)" style="fill: #307d68"/>
    </g>
    <g id="patch_8">
     <path d="M 200.88 260.934545 
@@ -83,7 +83,7 @@ L 541.354576 260.934545
 L 541.354576 246.593179 
 L 200.88 246.593179 
 z
-" clip-path="url(#p6e829ac479)" style="fill: #307d68"/>
+" clip-path="url(#p2aef007fde)" style="fill: #307d68"/>
    </g>
    <g id="matplotlib.axis_1"/>
    <g id="matplotlib.axis_2">
@@ -154,7 +154,7 @@ z
   </g>
  </g>
  <defs>
-  <clipPath id="p6e829ac479">
+  <clipPath id="p2aef007fde">
    <rect x="200.88" y="85.68" width="401.76" height="183.6"/>
   </clipPath>
  </defs>
