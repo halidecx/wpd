@@ -197,6 +197,53 @@ const RECIPROCAL: [u32; 256] = {
 #[inline(always)]
 fn blend<S: Simd, const PRE: bool>(s: S, dst: &mut [u8], src: &[u8]) {
     use fearless_simd::{u32x8, u8x32};
+    let n = dst.len().min(src.len()) / 128 * 128;
+    if PRE || n == 0 {
+        return blend_groups::<S, PRE>(s, dst, src);
+    }
+    let (out, out_tail) = dst.split_at_mut(n);
+    let (input, in_tail) = src.split_at(n);
+    for (out, input) in out
+        .as_chunks_mut::<128>()
+        .0
+        .iter_mut()
+        .zip(input.as_chunks::<128>().0)
+    {
+        let vectors: &[[u8; 32]; 4] = zerocopy::transmute_ref!(input);
+        let [p0, p1, p2, p3] =
+            vectors.map(|v| u8x32::load_array(s, v).bitcast::<u32x8<S>>());
+        if ((p0 | p1 | p2 | p3) & 255).simd_eq(0).all_true() {
+            continue;
+        }
+        if ((p0 & p1 & p2 & p3) & 255).simd_eq(255).all_true() {
+            *out = *input;
+            continue;
+        }
+        // Adding one to an alpha of 0 or 255 leaves bits 1..7 clear.
+        // A binary run can composite all 32 pixels without any multiplies.
+        if (((p0 + 1) | (p1 + 1) | (p2 + 1) | (p3 + 1)) & 254)
+            .simd_eq(0)
+            .all_true()
+        {
+            for (d, top) in out.as_chunks_mut::<32>().0.iter_mut().zip([p0, p1, p2, p3])
+            {
+                let bottom = u8x32::load_array_ref(s, d).bitcast::<u32x8<S>>();
+                (top & 255)
+                    .simd_eq(255)
+                    .select(top, bottom)
+                    .bitcast::<u8x32<S>>()
+                    .store_slice(d);
+            }
+            continue;
+        }
+        blend_groups::<S, PRE>(s, out, input);
+    }
+    blend_groups::<S, PRE>(s, out_tail, in_tail);
+}
+
+#[inline(always)]
+fn blend_groups<S: Simd, const PRE: bool>(s: S, dst: &mut [u8], src: &[u8]) {
+    use fearless_simd::{u32x8, u8x32};
     let n = dst.len().min(src.len()) / 32 * 32;
     for (d, src) in dst[..n]
         .as_chunks_mut::<32>()
@@ -219,6 +266,25 @@ fn blend<S: Simd, const PRE: bool>(s: S, dst: &mut [u8], src: &[u8]) {
         if !PRE && (opaque | a.simd_eq(0)).all_true() {
             opaque
                 .select(top, bottom)
+                .bitcast::<u8x32<S>>()
+                .store_slice(d);
+            continue;
+        }
+        if !PRE && (bottom & 255).simd_eq(255).all_true() {
+            // Over an opaque canvas the output alpha stays 255 and both
+            // channel weights fit in a byte. For sums up to 255 * 255 the
+            // original 24-bit reciprocal reduces to these two shifts.
+            use fearless_simd::u16x16;
+            let weight = (a | (a << 16)).bitcast::<u16x16<S>>();
+            let inv = u16x16::splat(s, 255) - weight;
+            let t = top.bitcast::<u16x16<S>>();
+            let b = bottom.bitcast::<u16x16<S>>();
+            let scale = |x: u16x16<S>| (x + (x >> 8)) >> 8;
+            let even = scale((t & 255) * weight + (b & 255) * inv);
+            let odd = scale((t >> 8) * weight + (b >> 8) * inv);
+            let mixed = (even | (odd << 8)).bitcast::<u32x8<S>>() | 255;
+            opaque
+                .select(top, a.simd_eq(0).select(bottom, mixed))
                 .bitcast::<u8x32<S>>()
                 .store_slice(d);
             continue;

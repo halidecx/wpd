@@ -310,7 +310,7 @@ static void check_blend_row_argb(WPDLosslessDSP *dsp) {
     declare_func(void, uint8_t *, const uint8_t *, int);
 
     if (check_func(dsp->blend_row_argb, "blend_row_argb")) {
-        for (int mode = 0; mode < 5; mode++) {
+        for (int mode = 0; mode < 6; mode++) {
             for (size_t i = 0; i < sizeof(lengths) / sizeof(*lengths); i++) {
                 const int n   = lengths[i];
                 int       run = 0;
@@ -330,6 +330,11 @@ static void check_blend_row_argb(WPDLosslessDSP *dsp) {
                             run = rnd() % 3;
                         if (run < 2 && rnd() % 97)
                             src[x] = run ? 255 : 0;
+                    } else if (mode == 5) {
+                        /* One partial alpha in an otherwise binary group. */
+                        src[x] = (x / 4) % 32 == (int)(i % 32)
+                            ? 1 + rnd() % 254
+                            : (rnd() & 1 ? 255 : 0);
                     }
                     memcpy(dst1 + x, dst0 + x, 4);
                 }
@@ -506,10 +511,11 @@ static void check_blend_regimes(WPDLosslessDSP *dsp, int premult) {
     LOCAL_ALIGNED_16(uint8_t, src, [4 * MAX_PIXELS]);
     LOCAL_ALIGNED_16(uint8_t, dst0, [4 * MAX_PIXELS]);
     LOCAL_ALIGNED_16(uint8_t, dst1, [4 * MAX_PIXELS]);
-    static const char *names[] = {"random", "opaque", "clear", "binary"};
+    static const char *names[] = {
+        "random", "opaque", "clear", "binary", "opaque_canvas"};
     declare_func(void, uint8_t *, const uint8_t *, int);
 
-    for (int regime = 0; regime < 4; regime++) {
+    for (int regime = 0; regime < (premult ? 4 : 5); regime++) {
         if (check_func(
                 premult ? dsp->blend_row_argb_premult : dsp->blend_row_argb,
                 "blend_row_argb%s_%s",
@@ -524,6 +530,12 @@ static void check_blend_regimes(WPDLosslessDSP *dsp, int premult) {
                     src[x] = 0;
                 if (regime == 3)
                     src[x] = rnd() & 1 ? 255 : 0;
+                if (regime == 4) {
+                    dst0[x] = 255;
+                    /* Mixed lanes exercise the two exact-alpha endpoints. */
+                    if ((x / 4) % 8 < 2)
+                        src[x] = (x / 4) & 1 ? 255 : 0;
+                }
                 if (premult && !src[x])
                     WPD_WN32A(src + x, 0);
             }
