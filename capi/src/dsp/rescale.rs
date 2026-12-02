@@ -157,7 +157,9 @@ export_shrink_tramp!(export_row_shrink_c, k::export_row_shrink);
     any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod accelerated {
-    use super::*;
+    use super::{
+        c_int, count, slice, ExportExpand, ExportShrink, Import, WPDRESCALEDSP,
+    };
     use wpd::{simd::rescale as simd, simd::Backend};
 
     import_tramp!(import_expand<S: Backend>, simd::import_row_expand::<S>);

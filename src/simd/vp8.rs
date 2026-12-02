@@ -1,7 +1,7 @@
 //! VP8 transforms and deblocking for the selected SIMD backend.
 use crate::dsp::vp8::FilterOps;
 use crate::simd::Backend;
-use fearless_simd::{i16x8, prelude::*, u8x16};
+use fearless_simd::{i16x8, prelude::*, u16x8, u8x16};
 
 #[inline(always)]
 fn simple_edge<S: Simd, const V: bool>(s: S, buf: &mut [u8], stride: usize, edge: i32) {
@@ -492,7 +492,7 @@ fn transform_pass<S: Simd, const WHT: bool>(r: [i16x8<S>; 4]) -> [i16x8<S>; 4] {
 fn transform<S: Simd, const WHT: bool, const ARMV6: bool>(
     s: S,
     input: &[i16; 16],
-) -> [[i16; 8]; 4] {
+) -> [i16x8<S>; 4] {
     let rows = core::array::from_fn(|i| {
         i16x8::load_array(s, core::array::from_fn(|j| input[i * 4 + j % 4]))
     });
@@ -502,14 +502,13 @@ fn transform<S: Simd, const WHT: bool, const ARMV6: bool>(
     if round_first {
         cols[0] += if WHT { 3 } else { 4 };
     }
-    let out = transform_pass::<S, WHT>(cols).map(|x| {
+    transform_pass::<S, WHT>(cols).map(|x| {
         if round_first {
             x >> 3
         } else {
             (x >> 3) + ((x >> 2) & 1)
         }
-    });
-    transpose(out).map(|x| x.to_array())
+    })
 }
 // The ARMv6 DSP rounded before the final butterfly; NEON rounded the
 // wrapped result. Damaged VP8 streams can distinguish the two.
@@ -520,10 +519,11 @@ pub fn arm_idct<const ARMV6: bool>(
     stride: usize,
     block: &mut [i16; 16],
 ) {
-    let rows = transform::<fearless_simd::Fallback, false, ARMV6>(
+    let cols = transform::<fearless_simd::Fallback, false, ARMV6>(
         fearless_simd::Fallback::new(),
         block,
     );
+    let rows = transpose(cols).map(|v| v.to_array());
     block.fill(0);
     for (i, row) in rows.iter().enumerate() {
         for (x, d) in p[o + i * stride..][..4].iter_mut().enumerate() {
@@ -532,30 +532,64 @@ pub fn arm_idct<const ARMV6: bool>(
     }
 }
 
+#[inline(always)]
+fn dc_offset(value: i16) -> i16 {
+    if cfg!(any(target_arch = "x86", target_arch = "x86_64")) {
+        // The SSE2 transform rounded in signed 16-bit lanes before shifting.
+        value.wrapping_add(4) >> 3
+    } else {
+        ((i32::from(value) + 4) >> 3) as i16
+    }
+}
+
 impl<S: Backend> FilterOps for S {
+    fn dc(dst: &mut [u8], stride: usize, block: &mut [i16; 16]) {
+        let dc = dc_offset(core::mem::take(&mut block[0]));
+        let s = S::detected();
+        s.vectorize(
+            #[inline(always)]
+            move || {
+                for y in 0..4 {
+                    for v in &mut dst[y * stride..][..4] {
+                        *v = (i16::from(*v) + dc).clamp(0, 255) as u8;
+                    }
+                }
+            },
+        );
+    }
     fn dc_four<const UV: bool>(
         dst: &mut [u8],
         stride: usize,
         block: &mut [[i16; 16]; 4],
     ) {
         if stride < if UV { 8 } else { 16 } {
-            return crate::dsp::Scalar::dc_four::<UV>(dst, stride, block);
+            for (k, b) in block.iter_mut().enumerate() {
+                let start = if UV {
+                    4 * (k / 2) * stride + (k % 2) * 4
+                } else {
+                    4 * k
+                };
+                S::dc(&mut dst[start..], stride, b);
+            }
+            return;
         }
         let s = S::detected();
         s.vectorize(
             #[inline(always)]
             move || {
-                let mut up = [0; 4];
-                let mut down = [0; 4];
-                for k in 0..4 {
-                    let d = (i32::from(block[k][0]) + 4) >> 3;
-                    up[k] = u32::from_ne_bytes([d.clamp(0, 255) as u8; 4]);
-                    down[k] = u32::from_ne_bytes([(-d).clamp(0, 255) as u8; 4]);
-                    block[k][0] = 0;
+                let mut d = [0; 8];
+                for (i, b) in block.iter_mut().enumerate() {
+                    d[i] = dc_offset(core::mem::take(&mut b[0]));
                 }
-                let up = fearless_simd::u32x4::load_array(s, up).bitcast::<u8x16<S>>();
-                let down =
-                    fearless_simd::u32x4::load_array(s, down).bitcast::<u8x16<S>>();
+                let d = i16x8::load_array(s, d);
+                let repeat = |v: i16x8<S>| {
+                    let v = v.max(0).min(255).bitcast::<u16x8<S>>();
+                    let v = v.narrow(v);
+                    let v = v.interleave(v).0;
+                    v.interleave(v).0
+                };
+                let up = repeat(d);
+                let down = repeat(-d);
                 for y in 0..4 {
                     let start = y * stride;
                     if UV {
@@ -591,12 +625,34 @@ impl<S: Backend> FilterOps for S {
         s.vectorize(
             #[inline(always)]
             move || {
-                let out = transform::<S, false, false>(s, block);
+                let [a, b, c, d] = transform::<S, false, false>(s, block);
                 block.fill(0);
-                for (i, row) in out.iter().enumerate() {
-                    for (x, d) in dst[i * stride..][..4].iter_mut().enumerate() {
-                        *d = (i16::from(*d) + row[x]).clamp(0, 255) as u8;
-                    }
+                let ab = a.interleave(b).0.bitcast::<fearless_simd::i32x4<S>>();
+                let cd = c.interleave(d).0.bitcast::<fearless_simd::i32x4<S>>();
+                let (top, bottom) = ab.interleave(cd);
+                let prediction = fearless_simd::u32x4::load_array(
+                    s,
+                    core::array::from_fn(|y| {
+                        u32::from_ne_bytes(
+                            *dst[y * stride..]
+                                .first_chunk()
+                                .expect("four prediction pixels"),
+                        )
+                    }),
+                )
+                .bitcast::<u8x16<S>>();
+                let (p, q) = prediction.widen();
+                let add = |v: i16x8<S>, p: u16x8<S>| {
+                    (v + p.bitcast::<i16x8<S>>())
+                        .max(0)
+                        .min(255)
+                        .bitcast::<u16x8<S>>()
+                };
+                let pixels = add(top.bitcast(), p)
+                    .narrow(add(bottom.bitcast(), q))
+                    .bitcast::<fearless_simd::u32x4<S>>();
+                for (y, row) in pixels.to_array().iter().enumerate() {
+                    dst[y * stride..][..4].copy_from_slice(&row.to_ne_bytes());
                 }
             },
         )
@@ -606,7 +662,8 @@ impl<S: Backend> FilterOps for S {
         s.vectorize(
             #[inline(always)]
             move || {
-                let out = transform::<S, true, false>(s, dc);
+                let out =
+                    transpose(transform::<S, true, false>(s, dc)).map(|v| v.to_array());
                 dc.fill(0);
                 for i in 0..16 {
                     block[i][0] = out[i / 4][i % 4];

@@ -79,7 +79,7 @@ pub struct WPDYUVDSP {
     pub fast_chroma_row: [ChromaRowFn; LAYOUT_NB],
 }
 
-unsafe extern "C" fn chroma_horizontal_c<B: Platform>(
+unsafe extern "C" fn chroma_horizontal_c<B: k::YuvOps>(
     dst: *mut i16,
     src: *const u8,
     blocks: c_int,
@@ -91,21 +91,18 @@ unsafe extern "C" fn chroma_horizontal_c<B: Platform>(
     // SAFETY: the caller (checkasm) passes `dst` writable for `16 * blocks`
     // `i16`s and `src` readable for `8 * blocks + 10` bytes, not overlapping.
     unsafe {
-        B::run(
-            #[inline(always)]
-            || {
-                k::chroma_horizontal(
-                    slice::from_raw_parts_mut(dst, 2 * n),
-                    slice::from_raw_parts(src, n + 10),
-                )
-            },
+        B::horizontal(
+            slice::from_raw_parts_mut(dst, 2 * n),
+            slice::from_raw_parts(src, n + 10),
+            &k::LANCZOS5,
+            k::chroma_horizontal,
         );
     }
 }
 
 macro_rules! chroma_row_tramp {
     ($name:ident, $layout:expr, $kernel:ident) => {
-        unsafe extern "C" fn $name<B: Platform>(
+        unsafe extern "C" fn $name<B: k::YuvOps>(
             dst: *mut u8,
             y: *const u8,
             u: *const *const i16,
@@ -126,30 +123,25 @@ macro_rules! chroma_row_tramp {
                 let u = std::array::from_fn(|t| slice::from_raw_parts(*u.add(t), n));
                 let v = std::array::from_fn(|t| slice::from_raw_parts(*v.add(t), n));
 
-                B::run(
-                    #[inline(always)]
-                    || {
-                        k::$kernel::<$layout>(
-                            slice::from_raw_parts_mut(dst, bpp($layout) * n),
-                            slice::from_raw_parts(y, n),
-                            &u,
-                            &v,
-                            odd != 0,
-                        )
-                    },
+                B::$kernel::<$layout>(
+                    slice::from_raw_parts_mut(dst, bpp($layout) * n),
+                    slice::from_raw_parts(y, n),
+                    &u,
+                    &v,
+                    odd != 0,
                 );
             }
         }
     };
 }
 
-chroma_row_tramp!(chroma_row_argb_c, LAYOUT_ARGB, chroma_row);
-chroma_row_tramp!(chroma_row_rgba_c, LAYOUT_RGBA, chroma_row);
-chroma_row_tramp!(chroma_row_bgra_c, LAYOUT_BGRA, chroma_row);
-chroma_row_tramp!(chroma_row_rgb_c, LAYOUT_RGB, chroma_row);
-chroma_row_tramp!(chroma_row_bgr_c, LAYOUT_BGR, chroma_row);
+chroma_row_tramp!(chroma_row_argb_c, LAYOUT_ARGB, lanczos);
+chroma_row_tramp!(chroma_row_rgba_c, LAYOUT_RGBA, lanczos);
+chroma_row_tramp!(chroma_row_bgra_c, LAYOUT_BGRA, lanczos);
+chroma_row_tramp!(chroma_row_rgb_c, LAYOUT_RGB, lanczos);
+chroma_row_tramp!(chroma_row_bgr_c, LAYOUT_BGR, lanczos);
 
-unsafe extern "C" fn fast_chroma_horizontal_c<B: Platform>(
+unsafe extern "C" fn fast_chroma_horizontal_c<B: k::YuvOps>(
     dst: *mut i16,
     src: *const u8,
     blocks: c_int,
@@ -161,23 +153,20 @@ unsafe extern "C" fn fast_chroma_horizontal_c<B: Platform>(
     // SAFETY: the caller (checkasm) passes `dst` writable for `16 * blocks`
     // `i16`s and `src` readable for `8 * blocks + 4` bytes, not overlapping.
     unsafe {
-        B::run(
-            #[inline(always)]
-            || {
-                k::fast_chroma_horizontal(
-                    slice::from_raw_parts_mut(dst, 2 * n),
-                    slice::from_raw_parts(src, n + 4),
-                )
-            },
+        B::horizontal(
+            slice::from_raw_parts_mut(dst, 2 * n),
+            slice::from_raw_parts(src, n + 4),
+            &k::FAST_CHROMA,
+            k::fast_chroma_horizontal,
         );
     }
 }
 
-chroma_row_tramp!(fast_chroma_row_argb_c, LAYOUT_ARGB, fast_chroma_row);
-chroma_row_tramp!(fast_chroma_row_rgba_c, LAYOUT_RGBA, fast_chroma_row);
-chroma_row_tramp!(fast_chroma_row_bgra_c, LAYOUT_BGRA, fast_chroma_row);
-chroma_row_tramp!(fast_chroma_row_rgb_c, LAYOUT_RGB, fast_chroma_row);
-chroma_row_tramp!(fast_chroma_row_bgr_c, LAYOUT_BGR, fast_chroma_row);
+chroma_row_tramp!(fast_chroma_row_argb_c, LAYOUT_ARGB, fast);
+chroma_row_tramp!(fast_chroma_row_rgba_c, LAYOUT_RGBA, fast);
+chroma_row_tramp!(fast_chroma_row_bgra_c, LAYOUT_BGRA, fast);
+chroma_row_tramp!(fast_chroma_row_rgb_c, LAYOUT_RGB, fast);
+chroma_row_tramp!(fast_chroma_row_bgr_c, LAYOUT_BGR, fast);
 
 macro_rules! upsample_block_tramp {
     ($name:ident, $layout:expr) => {
