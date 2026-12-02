@@ -161,6 +161,7 @@ pub fn loop_filter_simple<const VERT: bool>(buf: &mut [u8], stride: usize, flim:
     }
 }
 
+#[inline(always)]
 pub fn luma_dc_wht(block: &mut [[i16; 16]; 16], dc: &mut [i16; 16]) {
     for i in 0..4 {
         let d = |k: usize| i32::from(dc[k * 4 + i]);
@@ -187,6 +188,7 @@ pub fn luma_dc_wht(block: &mut [[i16; 16]; 16], dc: &mut [i16; 16]) {
     }
 }
 
+#[inline(always)]
 pub fn luma_dc_wht_dc(block: &mut [[i16; 16]; 16], dc: &mut [i16; 16]) {
     let val = ((i32::from(dc[0]) + 3) >> 3) as i16;
 
@@ -204,6 +206,7 @@ fn mul_35468(a: i32) -> i32 {
     (a * 35468) >> 16
 }
 
+#[inline(always)]
 pub fn idct_add(dst: &mut [u8], stride: usize, block: &mut [i16; 16]) {
     let mut tmp = [0i16; 16];
 
@@ -242,6 +245,7 @@ pub fn idct_add(dst: &mut [u8], stride: usize, block: &mut [i16; 16]) {
 // LLVM 19 recognizes a saturating pack when the upper bound is clipped
 // first, whereas i16::clamp produces extra vector clamps.
 #[allow(clippy::manual_clamp)]
+#[inline(always)]
 pub fn idct_dc_add(dst: &mut [u8], stride: usize, block: &mut [i16; 16]) {
     let dc = ((i32::from(block[0]) + 4) >> 3) as i16;
 
@@ -390,40 +394,85 @@ pub struct Vp8Dsp {
     pub loop_filter8uv: Option<LfUvAllFn>,
 }
 
-fn wht_c(block: &mut [[i16; 16]; 16], dc: &mut [i16; 16]) {
-    luma_dc_wht(block, dc);
+pub trait FilterOps: super::Platform {
+    fn transform(dst: &mut [u8], stride: usize, block: &mut [i16; 16]) {
+        idct_add(dst, stride, block);
+    }
+    fn wht(block: &mut [[i16; 16]; 16], dc: &mut [i16; 16]) {
+        luma_dc_wht(block, dc);
+    }
+
+    fn edge<const N: usize, const V: bool, const INNER: bool>(
+        buf: &mut [u8],
+        stride: usize,
+        e: i32,
+        i: i32,
+        hev: i32,
+    ) {
+        loop_filter::<N, V, INNER>(buf, stride, e, i, hev);
+    }
+    fn simple<const V: bool>(buf: &mut [u8], stride: usize, e: i32) {
+        loop_filter_simple::<V>(buf, stride, e);
+    }
+}
+impl FilterOps for super::Scalar {}
+
+fn wht_c<B: FilterOps>(block: &mut [[i16; 16]; 16], dc: &mut [i16; 16]) {
+    B::wht(block, dc);
 }
 
-fn wht_dc_c(block: &mut [[i16; 16]; 16], dc: &mut [i16; 16]) {
-    luma_dc_wht_dc(block, dc);
+fn wht_dc_c<B: FilterOps>(block: &mut [[i16; 16]; 16], dc: &mut [i16; 16]) {
+    B::run(|| luma_dc_wht_dc(block, dc));
 }
 
-fn idct_add_c(p: &mut [u8], o: usize, s: usize, block: &mut [i16; 16]) {
-    idct_add(&mut p[o..], s, block);
+fn idct_add_c<B: FilterOps>(p: &mut [u8], o: usize, s: usize, block: &mut [i16; 16]) {
+    B::transform(&mut p[o..], s, block);
 }
 
-fn idct_dc_add_c(p: &mut [u8], o: usize, s: usize, block: &mut [i16; 16]) {
-    idct_dc_add(&mut p[o..], s, block);
+fn idct_dc_add_c<B: FilterOps>(
+    p: &mut [u8],
+    o: usize,
+    s: usize,
+    block: &mut [i16; 16],
+) {
+    B::run(|| idct_dc_add(&mut p[o..], s, block));
 }
 
-fn idct_dc_add4y_c(p: &mut [u8], o: usize, s: usize, block: &mut [[i16; 16]; 4]) {
+fn idct_dc_add4y_c<B: FilterOps>(
+    p: &mut [u8],
+    o: usize,
+    s: usize,
+    block: &mut [[i16; 16]; 4],
+) {
     for (i, b) in block.iter_mut().enumerate() {
-        idct_dc_add(&mut p[o + 4 * i..], s, b);
+        B::run(|| idct_dc_add(&mut p[o + 4 * i..], s, b));
     }
 }
 
-fn idct_dc_add4uv_c(p: &mut [u8], o: usize, s: usize, block: &mut [[i16; 16]; 4]) {
+fn idct_dc_add4uv_c<B: FilterOps>(
+    p: &mut [u8],
+    o: usize,
+    s: usize,
+    block: &mut [[i16; 16]; 4],
+) {
     for (i, b) in block.iter_mut().enumerate() {
-        idct_dc_add(&mut p[o + 4 * s * (i / 2) + 4 * (i % 2)..], s, b);
+        B::run(|| idct_dc_add(&mut p[o + 4 * s * (i / 2) + 4 * (i % 2)..], s, b));
     }
 }
 
 macro_rules! lf_c {
     ($name:ident, $size:literal, $vert:literal, $inner:literal, $back:expr) => {
-        fn $name(p: &mut [u8], o: usize, s: usize, e: i32, i: i32, hev: i32) {
+        fn $name<B: FilterOps>(
+            p: &mut [u8],
+            o: usize,
+            s: usize,
+            e: i32,
+            i: i32,
+            hev: i32,
+        ) {
             let back = $back(s);
 
-            loop_filter::<$size, $vert, $inner>(&mut p[o - back..], s, e, i, hev);
+            B::edge::<$size, $vert, $inner>(&mut p[o - back..], s, e, i, hev);
         }
     };
 }
@@ -431,7 +480,7 @@ macro_rules! lf_c {
 macro_rules! lf_uv_c {
     ($name:ident, $single:ident) => {
         #[allow(clippy::too_many_arguments)]
-        fn $name(
+        fn $name<B: FilterOps>(
             u: &mut [u8],
             ou: usize,
             v: &mut [u8],
@@ -441,8 +490,8 @@ macro_rules! lf_uv_c {
             i: i32,
             hev: i32,
         ) {
-            $single(u, ou, s, e, i, hev);
-            $single(v, ov, s, e, i, hev);
+            $single::<B>(u, ou, s, e, i, hev);
+            $single::<B>(v, ov, s, e, i, hev);
         }
     };
 }
@@ -461,23 +510,31 @@ lf_uv_c!(h8uv_c, h8_c);
 lf_uv_c!(v8uv_inner_c, v8_inner_c);
 lf_uv_c!(h8uv_inner_c, h8_inner_c);
 
-fn v_simple_c(p: &mut [u8], o: usize, s: usize, flim: i32) {
-    loop_filter_simple::<true>(&mut p[o - 2 * s..], s, flim);
+fn v_simple_c<B: FilterOps>(p: &mut [u8], o: usize, s: usize, flim: i32) {
+    B::simple::<true>(&mut p[o - 2 * s..], s, flim);
 }
 
-fn h_simple_c(p: &mut [u8], o: usize, s: usize, flim: i32) {
-    loop_filter_simple::<false>(&mut p[o - 2..], s, flim);
+fn h_simple_c<B: FilterOps>(p: &mut [u8], o: usize, s: usize, flim: i32) {
+    B::simple::<false>(&mut p[o - 2..], s, flim);
 }
 
 macro_rules! mb_c {
     ($name:ident, $edge:ident, $inner:ident, $step:expr) => {
-        fn $name(p: &mut [u8], o: usize, s: usize, e: i32, be: i32, i: i32, hev: i32) {
+        fn $name<B: FilterOps>(
+            p: &mut [u8],
+            o: usize,
+            s: usize,
+            e: i32,
+            be: i32,
+            i: i32,
+            hev: i32,
+        ) {
             let step = $step(s);
 
-            $edge(p, o, s, e, i, hev);
-            $inner(p, o + step, s, be, i, hev);
-            $inner(p, o + 2 * step, s, be, i, hev);
-            $inner(p, o + 3 * step, s, be, i, hev);
+            $edge::<B>(p, o, s, e, i, hev);
+            $inner::<B>(p, o + step, s, be, i, hev);
+            $inner::<B>(p, o + 2 * step, s, be, i, hev);
+            $inner::<B>(p, o + 3 * step, s, be, i, hev);
         }
     };
 }
@@ -485,7 +542,7 @@ macro_rules! mb_c {
 macro_rules! uv_mb_c {
     ($name:ident, $edge:ident, $inner:ident, $step:expr) => {
         #[allow(clippy::too_many_arguments)]
-        fn $name(
+        fn $name<B: FilterOps>(
             u: &mut [u8],
             ou: usize,
             v: &mut [u8],
@@ -498,8 +555,8 @@ macro_rules! uv_mb_c {
         ) {
             let step = $step(s);
 
-            $edge(u, ou, v, ov, s, e, i, hev);
-            $inner(u, ou + step, v, ov + step, s, be, i, hev);
+            $edge::<B>(u, ou, v, ov, s, e, i, hev);
+            $inner::<B>(u, ou + step, v, ov + step, s, be, i, hev);
         }
     };
 }
@@ -509,49 +566,52 @@ mb_c!(v16_mb_c, v16_c, v16_inner_c, |s: usize| 4 * s);
 uv_mb_c!(h8uv_mb_c, h8uv_c, h8uv_inner_c, |_| 4);
 uv_mb_c!(v8uv_mb_c, v8uv_c, v8uv_inner_c, |s: usize| 4 * s);
 
-fn h_simple_mb_c(p: &mut [u8], o: usize, s: usize, e: i32, be: i32) {
-    h_simple_c(p, o, s, e);
-    h_simple_c(p, o + 4, s, be);
-    h_simple_c(p, o + 8, s, be);
-    h_simple_c(p, o + 12, s, be);
+fn h_simple_mb_c<B: FilterOps>(p: &mut [u8], o: usize, s: usize, e: i32, be: i32) {
+    h_simple_c::<B>(p, o, s, e);
+    h_simple_c::<B>(p, o + 4, s, be);
+    h_simple_c::<B>(p, o + 8, s, be);
+    h_simple_c::<B>(p, o + 12, s, be);
 }
 
-fn v_simple_mb_c(p: &mut [u8], o: usize, s: usize, e: i32, be: i32) {
-    v_simple_c(p, o, s, e);
-    v_simple_c(p, o + 4 * s, s, be);
-    v_simple_c(p, o + 8 * s, s, be);
-    v_simple_c(p, o + 12 * s, s, be);
+fn v_simple_mb_c<B: FilterOps>(p: &mut [u8], o: usize, s: usize, e: i32, be: i32) {
+    v_simple_c::<B>(p, o, s, e);
+    v_simple_c::<B>(p, o + 4 * s, s, be);
+    v_simple_c::<B>(p, o + 8 * s, s, be);
+    v_simple_c::<B>(p, o + 12 * s, s, be);
 }
 
 impl Vp8Dsp {
     pub const fn scalar() -> Self {
+        Self::table::<super::Scalar>()
+    }
+    const fn table<B: FilterOps>() -> Self {
         Self {
-            luma_dc_wht: wht_c,
-            luma_dc_wht_dc: wht_dc_c,
-            idct_add: idct_add_c,
-            idct_dc_add: idct_dc_add_c,
-            idct_dc_add4y: idct_dc_add4y_c,
-            idct_dc_add4uv: idct_dc_add4uv_c,
+            luma_dc_wht: wht_c::<B>,
+            luma_dc_wht_dc: wht_dc_c::<B>,
+            idct_add: idct_add_c::<B>,
+            idct_dc_add: idct_dc_add_c::<B>,
+            idct_dc_add4y: idct_dc_add4y_c::<B>,
+            idct_dc_add4uv: idct_dc_add4uv_c::<B>,
 
-            v_loop_filter16y: v16_c,
-            h_loop_filter16y: h16_c,
-            v_loop_filter8uv: v8uv_c,
-            h_loop_filter8uv: h8uv_c,
+            v_loop_filter16y: v16_c::<B>,
+            h_loop_filter16y: h16_c::<B>,
+            v_loop_filter8uv: v8uv_c::<B>,
+            h_loop_filter8uv: h8uv_c::<B>,
 
-            v_loop_filter16y_inner: v16_inner_c,
-            h_loop_filter16y_inner: h16_inner_c,
-            v_loop_filter8uv_inner: v8uv_inner_c,
-            h_loop_filter8uv_inner: h8uv_inner_c,
+            v_loop_filter16y_inner: v16_inner_c::<B>,
+            h_loop_filter16y_inner: h16_inner_c::<B>,
+            v_loop_filter8uv_inner: v8uv_inner_c::<B>,
+            h_loop_filter8uv_inner: h8uv_inner_c::<B>,
 
-            h_loop_filter16y_mb: h16_mb_c,
-            h_loop_filter8uv_mb: h8uv_mb_c,
-            v_loop_filter16y_mb: v16_mb_c,
-            v_loop_filter8uv_mb: v8uv_mb_c,
+            h_loop_filter16y_mb: h16_mb_c::<B>,
+            h_loop_filter8uv_mb: h8uv_mb_c::<B>,
+            v_loop_filter16y_mb: v16_mb_c::<B>,
+            v_loop_filter8uv_mb: v8uv_mb_c::<B>,
 
-            v_loop_filter_simple: v_simple_c,
-            h_loop_filter_simple: h_simple_c,
-            h_loop_filter_simple_mb: h_simple_mb_c,
-            v_loop_filter_simple_mb: v_simple_mb_c,
+            v_loop_filter_simple: v_simple_c::<B>,
+            h_loop_filter_simple: h_simple_c::<B>,
+            h_loop_filter_simple_mb: h_simple_mb_c::<B>,
+            v_loop_filter_simple_mb: v_simple_mb_c::<B>,
 
             loop_filter16y: None,
             loop_filter8uv: None,
@@ -559,13 +619,13 @@ impl Vp8Dsp {
     }
 
     pub fn new() -> Self {
-        #[allow(unused_mut)]
-        let mut table = Self::scalar();
-
         #[cfg(feature = "asm")]
-        crate::asm::vp8::init(&mut table, crate::cpu::flags());
-
-        table
+        if let Some(table) =
+            crate::with_simd_backend!(crate::cpu::flags(), |S| Self::table::<S>())
+        {
+            return table;
+        }
+        Self::scalar()
     }
 }
 

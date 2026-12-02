@@ -39,7 +39,7 @@ impl Plane {
     fn stride_for(width: usize) -> usize {
         let stride = (width + PLANE_COL_PAD + ALIGN - 1) & !(ALIGN - 1);
 
-        if stride % 1024 == 0 {
+        if stride.is_multiple_of(1024) {
             stride + ALIGN
         } else {
             stride

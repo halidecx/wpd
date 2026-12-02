@@ -76,9 +76,6 @@ impl CpuFlags {
             if cfg!(target_feature = "i8mm") {
                 f = f.union(Self::I8MM);
             }
-            if cfg!(wpd_asm_armv6) {
-                f = f.union(Self::ARMV6);
-            }
         }
 
         f
@@ -153,7 +150,7 @@ mod auxv {
         let raw = std::fs::read("/proc/self/auxv").ok()?;
         let mut hwcap = 0;
         let mut hwcap2 = 0;
-        for entry in raw.chunks_exact(8) {
+        for entry in raw.as_chunks::<8>().0 {
             let key = u32::from_ne_bytes(entry[0..4].try_into().ok()?);
             let val = u32::from_ne_bytes(entry[4..8].try_into().ok()?);
             match key {

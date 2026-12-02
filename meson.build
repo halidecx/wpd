@@ -63,7 +63,6 @@ asm_enabled = get_option('enable_asm') and (
 )
 
 asm_c_args = ['-DWPD_HAVE_ASM=@0@'.format(asm_enabled ? 1 : 0)]
-cpu_baseline_c_args = []
 lib_c_args += asm_c_args
 
 trim_dsp = get_option('trim_dsp') == 'true' or (
@@ -71,26 +70,7 @@ trim_dsp = get_option('trim_dsp') == 'true' or (
   get_option('buildtype') in ['release', 'minsize'])
 trim_c_args = trim_dsp ? ['-DWPD_TRIM_DSP_FUNCTIONS=1'] : []
 
-if asm_enabled
-  if cpu_family.startswith('x86')
-    nasm = find_program('nasm')
-  elif cpu_family == 'aarch64'
-    inc_dirs += [include_directories('src/aarch64')]
-  elif cpu_family.startswith('arm')
-    inc_dirs += [include_directories('src/arm')]
-
-    if cc.compiles(
-      '''#if !defined(__ARM_ARCH) || __ARM_ARCH < 6
-         int main(void) { return 0; }''',
-      name: 'ARMv6 target')
-      cpu_baseline_c_args += ['-DWPD_ARM_ARMV6_ASM=1']
-    endif
-  endif
-endif
-
-lib_c_args += cpu_baseline_c_args
-
-message('Architecture assembly: ' + (asm_enabled ? 'enabled' : 'disabled'))
+message('SIMD kernels: ' + (asm_enabled ? 'enabled' : 'disabled'))
 message('Trim DSP functions: ' + (trim_dsp ? 'enabled' : 'disabled'))
 
 cargo = find_program('cargo')
@@ -277,7 +257,7 @@ import('pkgconfig').generate(
 wpd_dep = declare_dependency(
   link_with: libwpd,
   include_directories: inc_dirs,
-  compile_args: asm_c_args + cpu_baseline_c_args + trim_c_args + ['-DWPD_STATIC'],
+  compile_args: asm_c_args + trim_c_args + ['-DWPD_STATIC'],
   dependencies: native_dependencies,
 )
 
@@ -285,7 +265,7 @@ if get_option('nightly_size')
   wpd_sealed_dep = declare_dependency(
     link_with: libwpd_sealed,
     include_directories: inc_dirs,
-    compile_args: asm_c_args + cpu_baseline_c_args + trim_c_args + ['-DWPD_STATIC'],
+    compile_args: asm_c_args + trim_c_args + ['-DWPD_STATIC'],
     dependencies: native_dependencies,
   )
 endif

@@ -95,8 +95,8 @@ impl Md5 {
     fn compress(&mut self) {
         let mut m = [0u32; 16];
 
-        for (w, chunk) in m.iter_mut().zip(self.block.chunks_exact(4)) {
-            *w = u32::from_le_bytes(chunk.try_into().unwrap());
+        for (w, chunk) in m.iter_mut().zip(self.block.as_chunks::<4>().0) {
+            *w = u32::from_le_bytes(*chunk);
         }
 
         let [mut a, mut b, mut c, mut d] = self.state;
@@ -163,7 +163,7 @@ impl Md5 {
 
         let mut digest = [0u8; 16];
 
-        for (out, word) in digest.chunks_exact_mut(4).zip(self.state) {
+        for (out, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
             out.copy_from_slice(&word.to_le_bytes());
         }
         digest

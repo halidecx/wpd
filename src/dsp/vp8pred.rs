@@ -34,6 +34,7 @@ fn avg3(a: i32, b: i32, c: i32) -> u8 {
     ((a + 2 * b + c + 2) >> 2) as u8
 }
 
+#[inline(always)]
 pub fn pred4x4_vertical(buf: &mut [u8], o: usize, stride: usize, tr: &[u8; 4]) {
     let lt = corner(buf, o, stride);
     let t: [i32; 4] = core::array::from_fn(|x| top(buf, o, stride, x));
@@ -50,6 +51,7 @@ pub fn pred4x4_vertical(buf: &mut [u8], o: usize, stride: usize, tr: &[u8; 4]) {
     }
 }
 
+#[inline(always)]
 pub fn pred4x4_horizontal(buf: &mut [u8], o: usize, stride: usize) {
     let lt = corner(buf, o, stride);
     let l: [i32; 4] = core::array::from_fn(|y| left(buf, o, stride, y));
@@ -65,6 +67,7 @@ pub fn pred4x4_horizontal(buf: &mut [u8], o: usize, stride: usize) {
     }
 }
 
+#[inline(always)]
 pub fn pred4x4_dc(buf: &mut [u8], o: usize, stride: usize) {
     let mut dc = 4;
 
@@ -74,6 +77,7 @@ pub fn pred4x4_dc(buf: &mut [u8], o: usize, stride: usize) {
     fill::<4>(buf, o, stride, (dc >> 3) as u8);
 }
 
+#[inline(always)]
 pub fn pred4x4_down_right(buf: &mut [u8], o: usize, stride: usize) {
     let lt = corner(buf, o, stride);
     let t: [i32; 4] = core::array::from_fn(|x| top(buf, o, stride, x));
@@ -96,6 +100,7 @@ pub fn pred4x4_down_right(buf: &mut [u8], o: usize, stride: usize) {
     }
 }
 
+#[inline(always)]
 pub fn pred4x4_down_left(buf: &mut [u8], o: usize, stride: usize, tr: &[u8; 4]) {
     let t: [i32; 8] = core::array::from_fn(|i| {
         if i < 4 {
@@ -116,6 +121,7 @@ pub fn pred4x4_down_left(buf: &mut [u8], o: usize, stride: usize, tr: &[u8; 4]) 
     }
 }
 
+#[inline(always)]
 pub fn pred4x4_vertical_right(buf: &mut [u8], o: usize, stride: usize) {
     let lt = corner(buf, o, stride);
     let t: [i32; 4] = core::array::from_fn(|x| top(buf, o, stride, x));
@@ -152,6 +158,7 @@ pub fn pred4x4_vertical_right(buf: &mut [u8], o: usize, stride: usize) {
     }
 }
 
+#[inline(always)]
 pub fn pred4x4_vertical_left(buf: &mut [u8], o: usize, stride: usize, tr: &[u8; 4]) {
     let t: [i32; 4] = core::array::from_fn(|x| top(buf, o, stride, x));
     let t4 = i32::from(tr[0]);
@@ -190,6 +197,7 @@ pub fn pred4x4_vertical_left(buf: &mut [u8], o: usize, stride: usize, tr: &[u8; 
     }
 }
 
+#[inline(always)]
 pub fn pred4x4_horizontal_up(buf: &mut [u8], o: usize, stride: usize) {
     let l: [i32; 4] = core::array::from_fn(|y| left(buf, o, stride, y));
     let l3 = l[3] as u8;
@@ -215,6 +223,7 @@ pub fn pred4x4_horizontal_up(buf: &mut [u8], o: usize, stride: usize) {
     }
 }
 
+#[inline(always)]
 pub fn pred4x4_horizontal_down(buf: &mut [u8], o: usize, stride: usize) {
     let lt = corner(buf, o, stride);
     let t: [i32; 3] = core::array::from_fn(|x| top(buf, o, stride, x));
@@ -251,6 +260,7 @@ pub fn pred4x4_horizontal_down(buf: &mut [u8], o: usize, stride: usize) {
     }
 }
 
+#[inline(always)]
 pub fn pred_tm<const N: usize>(buf: &mut [u8], o: usize, stride: usize) {
     let lt = corner(buf, o, stride);
     let mut t = [0u8; N];
@@ -266,6 +276,7 @@ pub fn pred_tm<const N: usize>(buf: &mut [u8], o: usize, stride: usize) {
     }
 }
 
+#[inline(always)]
 pub fn pred_vertical<const N: usize>(buf: &mut [u8], o: usize, stride: usize) {
     let mut t = [0u8; N];
 
@@ -275,6 +286,7 @@ pub fn pred_vertical<const N: usize>(buf: &mut [u8], o: usize, stride: usize) {
     }
 }
 
+#[inline(always)]
 pub fn pred_horizontal<const N: usize>(buf: &mut [u8], o: usize, stride: usize) {
     for y in 0..N {
         let v = buf[o + y * stride - 1];
@@ -283,6 +295,7 @@ pub fn pred_horizontal<const N: usize>(buf: &mut [u8], o: usize, stride: usize) 
     }
 }
 
+#[inline(always)]
 pub fn pred_dc<const N: usize>(buf: &mut [u8], o: usize, stride: usize) {
     let mut dc = N as i32;
 
@@ -294,6 +307,7 @@ pub fn pred_dc<const N: usize>(buf: &mut [u8], o: usize, stride: usize) {
     fill::<N>(buf, o, stride, (dc >> shift) as u8);
 }
 
+#[inline(always)]
 pub fn pred_left_dc<const N: usize>(buf: &mut [u8], o: usize, stride: usize) {
     let mut dc = N as i32 / 2;
 
@@ -303,6 +317,7 @@ pub fn pred_left_dc<const N: usize>(buf: &mut [u8], o: usize, stride: usize) {
     fill::<N>(buf, o, stride, (dc / N as i32) as u8);
 }
 
+#[inline(always)]
 pub fn pred_top_dc<const N: usize>(buf: &mut [u8], o: usize, stride: usize) {
     let mut dc = N as i32 / 2;
 
@@ -312,6 +327,7 @@ pub fn pred_top_dc<const N: usize>(buf: &mut [u8], o: usize, stride: usize) {
     fill::<N>(buf, o, stride, (dc / N as i32) as u8);
 }
 
+#[inline(always)]
 pub fn pred_dc128<const N: usize>(buf: &mut [u8], o: usize, stride: usize) {
     fill::<N>(buf, o, stride, 128);
 }
@@ -461,7 +477,7 @@ impl Vp8Pred {
         let mut table = Self::scalar();
 
         #[cfg(feature = "asm")]
-        crate::asm::vp8pred::init(&mut table, crate::cpu::flags());
+        crate::simd::vp8pred::init(&mut table, crate::cpu::flags());
 
         table
     }

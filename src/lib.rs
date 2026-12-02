@@ -38,9 +38,8 @@
 #![warn(clippy::wildcard_imports)]
 
 #[cfg(feature = "asm")]
-#[allow(unsafe_code)]
 #[doc(hidden)]
-pub mod asm;
+pub mod simd;
 
 #[doc(hidden)]
 pub mod anim;

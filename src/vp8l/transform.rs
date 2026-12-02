@@ -270,7 +270,7 @@ fn expand_palette_rows<const PPB: usize>(
 
             let out = &mut row[off + start * PPB..][..n * PPB];
 
-            for (group, &i) in out.chunks_exact_mut(PPB).zip(&idx[..n]) {
+            for (group, &i) in out.as_chunks_mut::<PPB>().0.iter_mut().zip(&idx[..n]) {
                 group.copy_from_slice(&expand[usize::from(i)]);
             }
             b = start;
@@ -395,7 +395,7 @@ fn expand_alpha_rows<const PPB: usize, T: Indexed>(
         let row = &src[y * src_stride..];
         let out = &mut data[y * stride..][..width];
 
-        for (group, &px) in out.chunks_exact_mut(PPB).zip(row) {
+        for (group, &px) in out.as_chunks_mut::<PPB>().0.iter_mut().zip(row) {
             group.copy_from_slice(&expand[px.palette_index()]);
         }
         if tail != 0 {

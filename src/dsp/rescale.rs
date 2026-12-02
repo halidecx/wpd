@@ -207,7 +207,7 @@ impl RescaleDsp {
         let mut table = Self::scalar();
 
         #[cfg(feature = "asm")]
-        crate::asm::rescale::init(&mut table, crate::cpu::flags());
+        crate::simd::rescale::init(&mut table, crate::cpu::flags());
         table
     }
 }

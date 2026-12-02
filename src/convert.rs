@@ -102,7 +102,7 @@ fn upsample_rows<const L: usize>(
         j += 1;
     }
 
-    if height % 2 == 0 && row_end == height {
+    if height.is_multiple_of(2) && row_end == height {
         let last = height.div_ceil(2) - 1;
 
         lone_row::<L>(
@@ -1084,7 +1084,7 @@ mod tests {
 
         argb.alloc_argb(8, 4).unwrap();
         for y in 0..4 {
-            for px in argb.frame_mut().row(0, y).chunks_exact_mut(4) {
+            for px in argb.frame_mut().row(0, y).as_chunks_mut::<4>().0 {
                 px.copy_from_slice(&[255, 128, 128, 128]);
             }
         }
@@ -1124,7 +1124,7 @@ mod tests {
             4,
             1,
         );
-        for px in back.frame().row(0, 0).chunks_exact(4) {
+        for px in back.frame().row(0, 0).as_chunks::<4>().0 {
             assert_eq!(px[0], 255);
             for &c in &px[1..] {
                 assert!(c.abs_diff(128) <= 2, "{c}");

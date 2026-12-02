@@ -2,7 +2,23 @@ use std::ffi::c_int;
 use std::slice;
 
 use super::count;
-use wpd::dsp::filters as k;
+use wpd::dsp::filters::FilterDsp;
+struct Scalar;
+
+trait Filters {
+    fn table() -> FilterDsp;
+}
+impl Filters for Scalar {
+    fn table() -> FilterDsp {
+        FilterDsp::scalar()
+    }
+}
+#[cfg(feature = "asm")]
+impl<S: wpd::simd::Backend> Filters for S {
+    fn table() -> FilterDsp {
+        wpd::simd::filters::table::<S>()
+    }
+}
 
 /* A null prev marks the top row, which is left-predicted whatever the mode. */
 pub type UnfilterFn = unsafe extern "C" fn(*const u8, *mut u8, c_int);
@@ -16,8 +32,12 @@ pub struct WPDFILTERSDSP {
 }
 
 macro_rules! unfilter_tramp {
-    ($name:ident, $k:path) => {
-        unsafe extern "C" fn $name(prev: *const u8, row: *mut u8, width: c_int) {
+    ($name:ident, $field:ident) => {
+        unsafe extern "C" fn $name<B: Filters>(
+            prev: *const u8,
+            row: *mut u8,
+            width: c_int,
+        ) {
             let Some(width) = count(width) else {
                 return;
             };
@@ -26,7 +46,7 @@ macro_rules! unfilter_tramp {
             // writable bytes and `prev` either null or valid for `width`
             // readable bytes that do not overlap `row`.
             unsafe {
-                $k(
+                (B::table().$field)(
                     (!prev.is_null()).then(|| slice::from_raw_parts(prev, width)),
                     slice::from_raw_parts_mut(row, width),
                 )
@@ -35,44 +55,26 @@ macro_rules! unfilter_tramp {
     };
 }
 
-unfilter_tramp!(horizontal_unfilter_c, k::horizontal_unfilter);
-unfilter_tramp!(vertical_unfilter_c, k::vertical_unfilter);
-unfilter_tramp!(gradient_unfilter_c, k::gradient_unfilter);
-
-#[cfg(all(
-    feature = "asm",
-    any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
-))]
-fn init_asm(dsp: &mut WPDFILTERSDSP) {
-    let t = wpd::asm::filters::raw_table(wpd::cpu::flags());
-
-    if let Some(v) = t.horizontal_unfilter {
-        dsp.horizontal_unfilter = v;
-    }
-    if let Some(v) = t.vertical_unfilter {
-        dsp.vertical_unfilter = v;
-    }
-    if let Some(v) = t.gradient_unfilter {
-        dsp.gradient_unfilter = v;
-    }
-}
+unfilter_tramp!(horizontal_unfilter_c, horizontal_unfilter);
+unfilter_tramp!(vertical_unfilter_c, vertical_unfilter);
+unfilter_tramp!(gradient_unfilter_c, gradient_unfilter);
 
 impl WPDFILTERSDSP {
+    fn table<B: Filters>() -> Self {
+        Self {
+            horizontal_unfilter: horizontal_unfilter_c::<B>,
+            vertical_unfilter: vertical_unfilter_c::<B>,
+            gradient_unfilter: gradient_unfilter_c::<B>,
+        }
+    }
     pub(crate) fn new() -> Self {
-        #[allow(unused_mut)]
-        let mut table = WPDFILTERSDSP {
-            horizontal_unfilter: horizontal_unfilter_c,
-            vertical_unfilter: vertical_unfilter_c,
-            gradient_unfilter: gradient_unfilter_c,
-        };
-
-        #[cfg(all(
-            feature = "asm",
-            any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
-        ))]
-        init_asm(&mut table);
-
-        table
+        #[cfg(feature = "asm")]
+        if let Some(table) =
+            wpd::with_simd_backend!(wpd::cpu::flags(), |S| Self::table::<S>())
+        {
+            return table;
+        }
+        Self::table::<Scalar>()
     }
 }
 
