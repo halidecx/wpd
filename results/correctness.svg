@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="648pt" height="306pt" viewBox="0 0 648 306" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:date>2026-12-01T22:31:16.648792</dc:date>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.11.2, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 306 
+L 648 306 
+L 648 0 
+L 0 0 
+z
+" style="fill: #ffffff"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 200.88 269.28 
+L 602.64 269.28 
+L 602.64 85.68 
+L 200.88 85.68 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 200.88 108.366821 
+L 541.354576 108.366821 
+L 541.354576 94.025455 
+L 200.88 94.025455 
+z
+" clip-path="url(#p6e829ac479)" style="fill: #307d68"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 200.88 138.880366 
+L 541.354576 138.880366 
+L 541.354576 124.539 
+L 200.88 124.539 
+z
+" clip-path="url(#p6e829ac479)" style="fill: #307d68"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 200.88 169.393911 
+L 541.354576 169.393911 
+L 541.354576 155.052544 
+L 200.88 155.052544 
+z
+" clip-path="url(#p6e829ac479)" style="fill: #307d68"/>
+   </g>
+   <g id="patch_6">
+    <path d="M 200.88 199.907456 
+L 541.354576 199.907456 
+L 541.354576 185.566089 
+L 200.88 185.566089 
+z
+" clip-path="url(#p6e829ac479)" style="fill: #307d68"/>
+   </g>
+   <g id="patch_7">
+    <path d="M 200.88 230.421 
+L 541.354576 230.421 
+L 541.354576 216.079634 
+L 200.88 216.079634 
+z
+" clip-path="url(#p6e829ac479)" style="fill: #307d68"/>
+   </g>
+   <g id="patch_8">
+    <path d="M 200.88 260.934545 
+L 541.354576 260.934545 
+L 541.354576 246.593179 
+L 200.88 246.593179 
+z
+" clip-path="url(#p6e829ac479)" style="fill: #307d68"/>
+   </g>
+   <g id="matplotlib.axis_1"/>
+   <g id="matplotlib.axis_2">
+    <g id="ytick_1">
+     <g id="line2d_1"/>
+     <g id="text_1">
+      <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: end" x="197.38" y="104.615434" transform="rotate(-0 197.38 104.615434)">x86-64 · native</text>
+     </g>
+    </g>
+    <g id="ytick_2">
+     <g id="line2d_2"/>
+     <g id="text_2">
+      <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: end" x="197.38" y="135.128979" transform="rotate(-0 197.38 135.128979)">AArch64 · native</text>
+     </g>
+    </g>
+    <g id="ytick_3">
+     <g id="line2d_3"/>
+     <g id="text_3">
+      <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: end" x="197.38" y="165.642524" transform="rotate(-0 197.38 165.642524)">AArch64 · QEMU</text>
+     </g>
+    </g>
+    <g id="ytick_4">
+     <g id="line2d_4"/>
+     <g id="text_4">
+      <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: end" x="197.38" y="196.156069" transform="rotate(-0 197.38 196.156069)">Armv7 · QEMU, native mask</text>
+     </g>
+    </g>
+    <g id="ytick_5">
+     <g id="line2d_5"/>
+     <g id="text_5">
+      <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: end" x="197.38" y="226.669614" transform="rotate(-0 197.38 226.669614)">Armv7 · QEMU, Armv6 mask</text>
+     </g>
+    </g>
+    <g id="ytick_6">
+     <g id="line2d_6"/>
+     <g id="text_6">
+      <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: end" x="197.38" y="257.183159" transform="rotate(-0 197.38 257.183159)">Armv7 · QEMU, scalar mask</text>
+     </g>
+    </g>
+   </g>
+   <g id="text_7">
+    <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start" x="548.164068" y="103.534028" transform="rotate(-0 548.164068 103.534028)">4,818 / 4,818</text>
+   </g>
+   <g id="text_8">
+    <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start" x="548.164068" y="134.047573" transform="rotate(-0 548.164068 134.047573)">136 / 136</text>
+   </g>
+   <g id="text_9">
+    <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start" x="548.164068" y="164.561118" transform="rotate(-0 548.164068 164.561118)">146 / 146</text>
+   </g>
+   <g id="text_10">
+    <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start" x="548.164068" y="195.074663" transform="rotate(-0 548.164068 195.074663)">146 / 146</text>
+   </g>
+   <g id="text_11">
+    <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start" x="548.164068" y="225.588208" transform="rotate(-0 548.164068 225.588208)">146 / 146</text>
+   </g>
+   <g id="text_12">
+    <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start" x="548.164068" y="256.101753" transform="rotate(-0 548.164068 256.101753)">146 / 146</text>
+   </g>
+  </g>
+  <g id="text_13">
+   <text style="font-weight: 700; font-size: 17px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #142c38" x="25.92" y="27.54" transform="rotate(-0 25.92 27.54)">Decoder output against the assembly baseline</text>
+  </g>
+  <g id="text_14">
+   <text style="font-size: 9px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #425963" x="25.92" y="58.14" transform="rotate(-0 25.92 58.14)">A match requires the same exit status and, for successful decodes, the same pixel digest.</text>
+  </g>
+  <g id="text_15">
+   <text style="font-size: 8.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #425963" x="25.92" y="298.35" transform="rotate(-0 25.92 298.35)">x86 used 22 output configurations and 3 CPU masks. Arm used automatic and RGBA output.</text>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p6e829ac479">
+   <rect x="200.88" y="85.68" width="401.76" height="183.6"/>
+  </clipPath>
+ </defs>
+</svg>
