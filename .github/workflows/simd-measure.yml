@@ -57,10 +57,11 @@ jobs:
         if: steps.probe.outputs.native == 'true'
         env:
           CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER: rust-lld
-          CC_armv7_unknown_linux_musleabihf: clang
-          AR_armv7_unknown_linux_musleabihf: llvm-ar
-          CFLAGS_armv7_unknown_linux_musleabihf: --target=armv7-unknown-linux-musleabihf
+          CC_armv7_unknown_linux_musleabihf: arm-linux-gnueabihf-gcc
+          AR_armv7_unknown_linux_musleabihf: arm-linux-gnueabihf-ar
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf
           git worktree add --detach ../assembly 6fa9de2
           for tree in . ../assembly; do
             (cd "$tree" && cargo +stable build --release --locked -p wpd-tool --target armv7-unknown-linux-musleabihf &&
