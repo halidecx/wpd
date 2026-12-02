@@ -351,23 +351,10 @@ unsafe extern "C" fn map_color32_c<B: LosslessOps>(
     // in-place path, one borrow) or readable for `n` pixels apart from it.
     unsafe {
         let palette = slice::from_raw_parts(palette, 256);
-        if dst.cast_const() == src {
-            B::run(
-                #[inline(always)]
-                || k::map_color32_inplace(slice::from_raw_parts_mut(dst, n), palette),
-            );
-        } else {
-            B::run(
-                #[inline(always)]
-                || {
-                    k::map_color32(
-                        slice::from_raw_parts_mut(dst, n),
-                        slice::from_raw_parts(src, n),
-                        palette,
-                    )
-                },
-            );
+        if dst.cast_const() != src {
+            std::ptr::copy(src, dst, n);
         }
+        B::palette(slice::from_raw_parts_mut(dst, n), palette);
     }
 }
 

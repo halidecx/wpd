@@ -745,6 +745,9 @@ pub trait LosslessOps: super::Platform {
         Self::nonlinear::<MODE>(out, upper, seeds[0], seeds[2]);
         Self::nonlinear::<MODE>(below, out, seeds[1], seeds[0]);
     }
+    fn palette(row: &mut [u8], palette: &[u32]) {
+        map_color32_inplace(row, palette);
+    }
     fn green(row: &mut [u32]) {
         add_green(row);
     }
