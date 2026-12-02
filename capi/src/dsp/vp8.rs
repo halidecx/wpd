@@ -464,14 +464,8 @@ pub unsafe extern "C" fn ff_vp8dsp_init(c: *mut VP8DSPContext) {
         }
     }
     #[cfg(feature = "asm")]
-    let flags = wpd::cpu::flags();
-    #[cfg(feature = "asm")]
-    let table = wpd::with_simd_backend!(flags, |S| {
+    let table = wpd::with_simd_backend!(wpd::cpu::flags(), |S| {
         let mut table = table::<S, <S as wpd::simd::Backend>::Block>();
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        if !flags.contains(wpd::cpu::CpuFlags::SSE41) {
-            table.vp8_luma_dc_wht = luma_dc_wht_c::<Scalar>;
-        }
         table.vp8_loop_filter16y = tiled::<S>;
         table.vp8_loop_filter8uv = tiled_uv::<S>;
         table
@@ -482,6 +476,7 @@ pub unsafe extern "C" fn ff_vp8dsp_init(c: *mut VP8DSPContext) {
     #[cfg(all(feature = "asm", target_arch = "arm"))]
     let table = {
         use wpd::cpu::CpuFlags;
+        let flags = wpd::cpu::flags();
         let mut table = table;
         if flags.contains(CpuFlags::NEON) || flags.contains(CpuFlags::ARMV6) {
             table.vp8_luma_dc_wht = luma_dc_wht_c::<wpd::simd::Fallback>;

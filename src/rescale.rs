@@ -365,7 +365,7 @@ mod tests {
                 r.import_row(&mut work, &[0, 11, 193, 255]);
                 r.export(&mut work, &mut dst);
             }
-            for row in pixels.chunks_exact(8) {
+            for &row in pixels.as_chunks::<8>().0 {
                 assert_eq!(row, [0, 11, 193, 255, 0xa5, 0xa5, 0xa5, 0xa5]);
             }
         }
