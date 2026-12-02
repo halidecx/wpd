@@ -67,8 +67,6 @@ unsafe extern "C" fn raw4<B: Predictors, const MODE: usize>(
         DIAG_DOWN_LEFT_PRED | DC_PRED | VERT_LEFT_PRED => stride,
         _ => stride + 1,
     };
-    // SAFETY: the caller supplies the 4x4 block and the edges used by this mode.
-    let buf = unsafe { slice::from_raw_parts_mut(src.sub(o), o + 3 * stride + 4) };
     let tr = if matches!(MODE, VERT_PRED | DIAG_DOWN_LEFT_PRED | VERT_LEFT_PRED) {
         // SAFETY: these modes require four readable top-right samples. Copy them
         // before writing the destination block.
@@ -76,6 +74,8 @@ unsafe extern "C" fn raw4<B: Predictors, const MODE: usize>(
     } else {
         [0; 4]
     };
+    // SAFETY: the caller supplies the 4x4 block and the edges used by this mode.
+    let buf = unsafe { slice::from_raw_parts_mut(src.sub(o), o + 3 * stride + 4) };
     (B::table().pred4x4[MODE])(buf, o, stride, &tr);
 }
 

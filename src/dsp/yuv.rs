@@ -751,7 +751,7 @@ pub type ArgbToYuv444Fn = fn(&mut [u8], &mut [u8], &mut [u8], &[u8]);
 pub type ArgbToUvFn = fn(&mut [u8], &mut [u8], &[u8], usize, usize, bool);
 
 #[inline(always)]
-fn upsample_block<const L: usize>(
+pub fn upsample_block<const L: usize>(
     src: &UpsampleSrc<'_>,
     dst: &mut UpsampleDst<'_>,
     blocks: usize,
@@ -813,9 +813,36 @@ fn premultiply_row_4444_swapped(row: &mut [u8]) {
     premultiply_row_4444(row, true);
 }
 
+pub trait YuvOps: super::Platform {
+    fn upsample<const L: usize>(
+        src: &UpsampleSrc<'_>,
+        dst: &mut UpsampleDst<'_>,
+        blocks: usize,
+    );
+}
+impl YuvOps for super::Scalar {
+    fn upsample<const L: usize>(
+        src: &UpsampleSrc<'_>,
+        dst: &mut UpsampleDst<'_>,
+        blocks: usize,
+    ) {
+        upsample_block::<L>(src, dst, blocks);
+    }
+}
+#[cfg(feature = "asm")]
+impl<S: crate::simd::Backend> YuvOps for S {
+    fn upsample<const L: usize>(
+        src: &UpsampleSrc<'_>,
+        dst: &mut UpsampleDst<'_>,
+        blocks: usize,
+    ) {
+        crate::simd::yuv::upsample::<S, L>(src, dst, blocks);
+    }
+}
+
 macro_rules! kernel {
     ($function:path, $($arg:ident),+) => {
-        |$($arg),+| B::run(|| $function($($arg),+))
+        |$($arg),+| B::run(#[inline(always)] || $function($($arg),+))
     };
 }
 
@@ -824,7 +851,7 @@ impl YuvDsp {
         Self::table::<super::Scalar>()
     }
 
-    const fn table<B: super::Platform>() -> Self {
+    const fn table<B: YuvOps>() -> Self {
         YuvDsp {
             fast_chroma_horizontal: kernel!(fast_chroma_horizontal, dst, src),
             fast_chroma_row: [
@@ -843,11 +870,11 @@ impl YuvDsp {
                 kernel!(chroma_row::<LAYOUT_BGR>, dst, y, u, v, odd),
             ],
             upsample_block: [
-                kernel!(upsample_block::<LAYOUT_ARGB>, src, dst, blocks),
-                kernel!(upsample_block::<LAYOUT_RGBA>, src, dst, blocks),
-                kernel!(upsample_block::<LAYOUT_BGRA>, src, dst, blocks),
-                kernel!(upsample_block::<LAYOUT_RGB>, src, dst, blocks),
-                kernel!(upsample_block::<LAYOUT_BGR>, src, dst, blocks),
+                B::upsample::<LAYOUT_ARGB>,
+                B::upsample::<LAYOUT_RGBA>,
+                B::upsample::<LAYOUT_BGRA>,
+                B::upsample::<LAYOUT_RGB>,
+                B::upsample::<LAYOUT_BGR>,
             ],
             upsample_overlap: [false; LAYOUT_NB],
             yuv444_row: [

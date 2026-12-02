@@ -582,10 +582,12 @@ pub struct Vp8lDsp {
     pub expand_alpha_nibbles: Option<ExpandAlphaFn>,
 }
 
+#[inline(always)]
 fn plane_pred_0(plane: &mut [u32], out: usize, _up: usize, n: usize) {
     pred_add_0(&mut plane[out..out + n]);
 }
 
+#[inline(always)]
 fn plane_pred_1(plane: &mut [u32], out: usize, _up: usize, n: usize) {
     if n == 0 {
         return;
@@ -597,6 +599,7 @@ fn plane_pred_1(plane: &mut [u32], out: usize, _up: usize, n: usize) {
 
 macro_rules! plane_pred {
     ($name:ident, $kernel:ident, $l:literal, $tl:literal) => {
+        #[inline(always)]
         fn $name(plane: &mut [u32], out: usize, up: usize, n: usize) {
             if n == 0 {
                 return;
@@ -610,6 +613,7 @@ macro_rules! plane_pred {
     };
 }
 
+#[inline(always)]
 fn plane_pred_top<const SHIFT: usize>(
     plane: &mut [u32],
     out: usize,
@@ -624,6 +628,7 @@ fn plane_pred_top<const SHIFT: usize>(
     pred_add_2(&mut tail[..n], &upper[SHIFT..SHIFT + n], 0, 0);
 }
 
+#[inline(always)]
 fn plane_pred_4(plane: &mut [u32], out: usize, up: usize, n: usize) {
     if n == 0 {
         return;
@@ -705,6 +710,32 @@ impl Default for Vp8lDsp {
 }
 
 pub trait LosslessOps: super::Platform {
+    fn nonlinear<const MODE: usize>(
+        out: &mut [u32],
+        upper: &[u32],
+        left: u32,
+        tl: u32,
+    ) {
+        match MODE {
+            11 => pred_add_11(out, upper, left, tl),
+            12 => pred_add_12(out, upper, left, tl),
+            13 => pred_add_13(out, upper, left, tl),
+            _ => unreachable!(),
+        }
+    }
+    fn pair<const MODE: usize>(
+        out: &mut [u32],
+        below: &mut [u32],
+        upper: &[u32],
+        seeds: [u32; 3],
+    ) {
+        Self::nonlinear::<MODE>(out, upper, seeds[0], seeds[2]);
+        Self::nonlinear::<MODE>(below, out, seeds[1], seeds[0]);
+    }
+    fn color(row: &mut [u32], mult: u32) {
+        color_row(row, mult);
+    }
+
     #[inline(always)]
     fn left(out: &mut [u32], seed: u32) {
         pred_add_1(out, seed);

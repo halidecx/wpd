@@ -92,18 +92,21 @@ fn unfilter<S: Backend, const MODE: u8>(prev: Option<&[u8]>, row: &mut [u8]) {
         return;
     }
     let s = S::detected();
-    s.vectorize(|| {
-        if let Some(above) = prev {
-            let above = &above[..row.len()];
-            match MODE {
-                VERTICAL => vertical(s, above, row),
-                GRADIENT => gradient(s, above, row),
-                _ => horizontal(s, above[0], row),
+    s.vectorize(
+        #[inline(always)]
+        || {
+            if let Some(above) = prev {
+                let above = &above[..row.len()];
+                match MODE {
+                    VERTICAL => vertical(s, above, row),
+                    GRADIENT => gradient(s, above, row),
+                    _ => horizontal(s, above[0], row),
+                }
+            } else {
+                horizontal(s, 0, row);
             }
-        } else {
-            horizontal(s, 0, row);
-        }
-    });
+        },
+    );
 }
 
 pub fn table<S: Backend>() -> FilterDsp {

@@ -13,19 +13,22 @@ pub use fearless_simd::Fallback;
 
 #[cfg(target_arch = "arm")]
 impl Backend for Fallback {
+    const BYTE_SHUFFLE: bool = false;
     fn detected() -> Self {
         Self::new()
     }
 }
 
 pub trait Backend: Simd {
+    const BYTE_SHUFFLE: bool;
     fn detected() -> Self;
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 macro_rules! backend {
-    ($kind:ident, $get:ident) => {
+    ($kind:ident, $get:ident, $shuffle:literal) => {
         impl Backend for $kind {
+            const BYTE_SHUFFLE: bool = $shuffle;
             #[inline]
             fn detected() -> Self {
                 Level::baseline()
@@ -38,11 +41,11 @@ macro_rules! backend {
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-backend!(Sse2, as_sse2);
+backend!(Sse2, as_sse2, false);
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-backend!(Avx2, as_avx2);
+backend!(Avx2, as_avx2, true);
 #[cfg(target_arch = "aarch64")]
-backend!(Neon, as_neon);
+backend!(Neon, as_neon, true);
 
 /// Select once while constructing the DSP table. A wpd CPU mask can only
 /// restrict the levels detected by the crate.
@@ -104,3 +107,4 @@ pub mod rescale;
 pub mod vp8;
 pub mod vp8l;
 pub mod vp8pred;
+pub mod yuv;

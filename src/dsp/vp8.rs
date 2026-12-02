@@ -422,7 +422,10 @@ fn wht_c<B: FilterOps>(block: &mut [[i16; 16]; 16], dc: &mut [i16; 16]) {
 }
 
 fn wht_dc_c<B: FilterOps>(block: &mut [[i16; 16]; 16], dc: &mut [i16; 16]) {
-    B::run(|| luma_dc_wht_dc(block, dc));
+    B::run(
+        #[inline(always)]
+        || luma_dc_wht_dc(block, dc),
+    );
 }
 
 fn idct_add_c<B: FilterOps>(p: &mut [u8], o: usize, s: usize, block: &mut [i16; 16]) {
@@ -435,7 +438,10 @@ fn idct_dc_add_c<B: FilterOps>(
     s: usize,
     block: &mut [i16; 16],
 ) {
-    B::run(|| idct_dc_add(&mut p[o..], s, block));
+    B::run(
+        #[inline(always)]
+        || idct_dc_add(&mut p[o..], s, block),
+    );
 }
 
 fn idct_dc_add4y_c<B: FilterOps>(
@@ -445,7 +451,10 @@ fn idct_dc_add4y_c<B: FilterOps>(
     block: &mut [[i16; 16]; 4],
 ) {
     for (i, b) in block.iter_mut().enumerate() {
-        B::run(|| idct_dc_add(&mut p[o + 4 * i..], s, b));
+        B::run(
+            #[inline(always)]
+            || idct_dc_add(&mut p[o + 4 * i..], s, b),
+        );
     }
 }
 
@@ -456,7 +465,10 @@ fn idct_dc_add4uv_c<B: FilterOps>(
     block: &mut [[i16; 16]; 4],
 ) {
     for (i, b) in block.iter_mut().enumerate() {
-        B::run(|| idct_dc_add(&mut p[o + 4 * s * (i / 2) + 4 * (i % 2)..], s, b));
+        B::run(
+            #[inline(always)]
+            || idct_dc_add(&mut p[o + 4 * s * (i / 2) + 4 * (i % 2)..], s, b),
+        );
     }
 }
 
@@ -620,9 +632,35 @@ impl Vp8Dsp {
 
     pub fn new() -> Self {
         #[cfg(feature = "asm")]
-        if let Some(table) =
-            crate::with_simd_backend!(crate::cpu::flags(), |S| Self::table::<S>())
-        {
+        if let Some(table) = crate::with_simd_backend!(crate::cpu::flags(), |S| {
+            let mut table = Self::table::<S>();
+            table.loop_filter16y = Some(|buf, o, stride, e, be, i, h, edges| {
+                crate::simd::vp8::macroblock::<S, 16>(
+                    buf,
+                    o,
+                    stride,
+                    [e, be, i, h],
+                    edges,
+                );
+            });
+            table.loop_filter8uv = Some(|u, ou, v, ov, stride, e, be, i, h, edges| {
+                crate::simd::vp8::macroblock::<S, 8>(
+                    u,
+                    ou,
+                    stride,
+                    [e, be, i, h],
+                    edges,
+                );
+                crate::simd::vp8::macroblock::<S, 8>(
+                    v,
+                    ov,
+                    stride,
+                    [e, be, i, h],
+                    edges,
+                );
+            });
+            table
+        }) {
             return table;
         }
         Self::scalar()

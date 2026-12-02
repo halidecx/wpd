@@ -91,12 +91,15 @@ unsafe extern "C" fn chroma_horizontal_c<B: Platform>(
     // SAFETY: the caller (checkasm) passes `dst` writable for `16 * blocks`
     // `i16`s and `src` readable for `8 * blocks + 10` bytes, not overlapping.
     unsafe {
-        B::run(|| {
-            k::chroma_horizontal(
-                slice::from_raw_parts_mut(dst, 2 * n),
-                slice::from_raw_parts(src, n + 10),
-            )
-        });
+        B::run(
+            #[inline(always)]
+            || {
+                k::chroma_horizontal(
+                    slice::from_raw_parts_mut(dst, 2 * n),
+                    slice::from_raw_parts(src, n + 10),
+                )
+            },
+        );
     }
 }
 
@@ -123,15 +126,18 @@ macro_rules! chroma_row_tramp {
                 let u = std::array::from_fn(|t| slice::from_raw_parts(*u.add(t), n));
                 let v = std::array::from_fn(|t| slice::from_raw_parts(*v.add(t), n));
 
-                B::run(|| {
-                    k::$kernel::<$layout>(
-                        slice::from_raw_parts_mut(dst, bpp($layout) * n),
-                        slice::from_raw_parts(y, n),
-                        &u,
-                        &v,
-                        odd != 0,
-                    )
-                });
+                B::run(
+                    #[inline(always)]
+                    || {
+                        k::$kernel::<$layout>(
+                            slice::from_raw_parts_mut(dst, bpp($layout) * n),
+                            slice::from_raw_parts(y, n),
+                            &u,
+                            &v,
+                            odd != 0,
+                        )
+                    },
+                );
             }
         }
     };
@@ -155,12 +161,15 @@ unsafe extern "C" fn fast_chroma_horizontal_c<B: Platform>(
     // SAFETY: the caller (checkasm) passes `dst` writable for `16 * blocks`
     // `i16`s and `src` readable for `8 * blocks + 4` bytes, not overlapping.
     unsafe {
-        B::run(|| {
-            k::fast_chroma_horizontal(
-                slice::from_raw_parts_mut(dst, 2 * n),
-                slice::from_raw_parts(src, n + 4),
-            )
-        });
+        B::run(
+            #[inline(always)]
+            || {
+                k::fast_chroma_horizontal(
+                    slice::from_raw_parts_mut(dst, 2 * n),
+                    slice::from_raw_parts(src, n + 4),
+                )
+            },
+        );
     }
 }
 
@@ -172,7 +181,7 @@ chroma_row_tramp!(fast_chroma_row_bgr_c, LAYOUT_BGR, fast_chroma_row);
 
 macro_rules! upsample_block_tramp {
     ($name:ident, $layout:expr) => {
-        unsafe extern "C" fn $name<B: Platform>(
+        unsafe extern "C" fn $name<B: k::YuvOps>(
             top_y: *const u8,
             bottom_y: *const u8,
             top_u: *const u8,
@@ -196,24 +205,21 @@ macro_rules! upsample_block_tramp {
             // disjoint from every source and each other; the bottom pair may
             // instead be null, which is never turned into a slice.
             unsafe {
-                B::run(|| {
-                    k::upsample_pairs::<$layout>(
-                        slice::from_raw_parts(top_y, pixels),
-                        (!bottom_y.is_null())
-                            .then(|| slice::from_raw_parts(bottom_y, pixels)),
-                        slice::from_raw_parts(top_u, last + 1),
-                        slice::from_raw_parts(top_v, last + 1),
-                        slice::from_raw_parts(cur_u, last + 1),
-                        slice::from_raw_parts(cur_v, last + 1),
-                        slice::from_raw_parts_mut(top_dst, bpp * pixels),
-                        (!bottom_dst.is_null()).then(|| {
-                            slice::from_raw_parts_mut(bottom_dst, bpp * pixels)
-                        }),
-                        1,
-                        last,
-                        0,
-                    )
-                })
+                let src = k::UpsampleSrc {
+                    top_y: slice::from_raw_parts(top_y, pixels),
+                    bottom_y: (!bottom_y.is_null())
+                        .then(|| slice::from_raw_parts(bottom_y, pixels)),
+                    top_u: slice::from_raw_parts(top_u, last + 1),
+                    top_v: slice::from_raw_parts(top_v, last + 1),
+                    cur_u: slice::from_raw_parts(cur_u, last + 1),
+                    cur_v: slice::from_raw_parts(cur_v, last + 1),
+                };
+                let mut dst = k::UpsampleDst {
+                    top: slice::from_raw_parts_mut(top_dst, bpp * pixels),
+                    bottom: (!bottom_dst.is_null())
+                        .then(|| slice::from_raw_parts_mut(bottom_dst, bpp * pixels)),
+                };
+                B::upsample::<$layout>(&src, &mut dst, blocks);
             }
         }
     };
@@ -240,12 +246,15 @@ macro_rules! row_tramp {
             // SAFETY: the caller (checkasm) passes `dst` writable for `$d * n`
             // bytes and `src` readable for `$s * n`, not overlapping.
             unsafe {
-                B::run(|| {
-                    k::$kernel(
-                        slice::from_raw_parts_mut(dst, $d * n),
-                        slice::from_raw_parts(src, $s * n),
-                    )
-                })
+                B::run(
+                    #[inline(always)]
+                    || {
+                        k::$kernel(
+                            slice::from_raw_parts_mut(dst, $d * n),
+                            slice::from_raw_parts(src, $s * n),
+                        )
+                    },
+                )
             }
         }
     };
@@ -262,7 +271,10 @@ macro_rules! inplace_tramp {
             // SAFETY: the caller (checkasm) passes `row` writable for
             // `$bpp * n` bytes.
             let row = unsafe { slice::from_raw_parts_mut(row, $bpp * n) };
-            B::run(|| k::$kernel(row, $extra));
+            B::run(
+                #[inline(always)]
+                || k::$kernel(row, $extra),
+            );
         }
     };
 }
@@ -285,14 +297,17 @@ macro_rules! yuv_row_tramp {
             // `u` and `v` for `ceil(n / $chroma)` each, and `dst` writable for
             // `n` pixels of the layout, overlapping none of them.
             unsafe {
-                B::run(|| {
-                    k::$kernel::<$layout>(
-                        slice::from_raw_parts_mut(dst, bpp($layout) * n),
-                        slice::from_raw_parts(y, n),
-                        slice::from_raw_parts(u, samples),
-                        slice::from_raw_parts(v, samples),
-                    )
-                })
+                B::run(
+                    #[inline(always)]
+                    || {
+                        k::$kernel::<$layout>(
+                            slice::from_raw_parts_mut(dst, bpp($layout) * n),
+                            slice::from_raw_parts(y, n),
+                            slice::from_raw_parts(u, samples),
+                            slice::from_raw_parts(v, samples),
+                        )
+                    },
+                )
             }
         }
     };
@@ -336,7 +351,10 @@ unsafe extern "C" fn premultiply_row_c<B: Platform>(
     // pixels.
     let row = unsafe { slice::from_raw_parts_mut(rgba, 4 * n) };
 
-    B::run(|| k::premultiply_row(row, alpha_first != 0));
+    B::run(
+        #[inline(always)]
+        || k::premultiply_row(row, alpha_first != 0),
+    );
 }
 
 unsafe extern "C" fn multiply_row_c<B: Platform>(
@@ -351,13 +369,16 @@ unsafe extern "C" fn multiply_row_c<B: Platform>(
     // SAFETY: the caller (checkasm) passes `plane` writable and `alpha`
     // readable for `n` bytes each, not overlapping.
     unsafe {
-        B::run(|| {
-            k::multiply_row(
-                slice::from_raw_parts_mut(plane, n),
-                slice::from_raw_parts(alpha, n),
-                false,
-            )
-        })
+        B::run(
+            #[inline(always)]
+            || {
+                k::multiply_row(
+                    slice::from_raw_parts_mut(plane, n),
+                    slice::from_raw_parts(alpha, n),
+                    false,
+                )
+            },
+        )
     }
 }
 
@@ -369,7 +390,10 @@ unsafe extern "C" fn premultiply_argb_row_c<B: Platform>(argb: *mut u8, n: c_int
     // pixels.
     let row = unsafe { slice::from_raw_parts_mut(argb, 4 * n) };
 
-    B::run(|| k::premultiply_argb_row(row, false));
+    B::run(
+        #[inline(always)]
+        || k::premultiply_argb_row(row, false),
+    );
 }
 
 unsafe extern "C" fn argb_to_yuv444_c<B: Platform>(
@@ -386,14 +410,17 @@ unsafe extern "C" fn argb_to_yuv444_c<B: Platform>(
     // SAFETY: the caller (checkasm) passes `y`, `u` and `v` writable for `n`
     // bytes each and `argb` readable for `n` pixels, all four disjoint.
     unsafe {
-        B::run(|| {
-            k::argb_to_yuv444(
-                slice::from_raw_parts_mut(y, n),
-                slice::from_raw_parts_mut(u, n),
-                slice::from_raw_parts_mut(v, n),
-                slice::from_raw_parts(argb, 4 * n),
-            )
-        })
+        B::run(
+            #[inline(always)]
+            || {
+                k::argb_to_yuv444(
+                    slice::from_raw_parts_mut(y, n),
+                    slice::from_raw_parts_mut(u, n),
+                    slice::from_raw_parts_mut(v, n),
+                    slice::from_raw_parts(argb, 4 * n),
+                )
+            },
+        )
     }
 }
 
@@ -417,16 +444,19 @@ unsafe extern "C" fn argb_to_uv_c<B: Platform>(
     // `ceil(n / 2)` bytes each and `argb` readable for two rows of `n` pixels
     // `argb_stride` bytes apart (`4 * n + stride`), all three disjoint.
     unsafe {
-        B::run(|| {
-            k::argb_to_uv(
-                slice::from_raw_parts_mut(u, chroma),
-                slice::from_raw_parts_mut(v, chroma),
-                slice::from_raw_parts(argb, 4 * n + stride),
-                stride,
-                n,
-                weight_alpha != 0,
-            )
-        })
+        B::run(
+            #[inline(always)]
+            || {
+                k::argb_to_uv(
+                    slice::from_raw_parts_mut(u, chroma),
+                    slice::from_raw_parts_mut(v, chroma),
+                    slice::from_raw_parts(argb, 4 * n + stride),
+                    stride,
+                    n,
+                    weight_alpha != 0,
+                )
+            },
+        )
     }
 }
 
@@ -440,7 +470,7 @@ impl WPDYUVDSP {
         }
         Self::table::<Scalar>()
     }
-    fn table<B: Platform>() -> Self {
+    fn table<B: k::YuvOps>() -> Self {
         Self {
             chroma_horizontal: chroma_horizontal_c::<B>,
             chroma_row: [

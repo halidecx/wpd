@@ -38,16 +38,19 @@ fn block<S: Backend, const N: usize, const MODE: usize>(
     stride: usize,
 ) {
     let simd = S::detected();
-    simd.vectorize(|| match MODE {
-        PLANE_PRED8X8 => true_motion::<S, N>(simd, buf, o, stride),
-        DC_PRED8X8 => k::pred_dc::<N>(buf, o, stride),
-        HOR_PRED8X8 => k::pred_horizontal::<N>(buf, o, stride),
-        VERT_PRED8X8 => k::pred_vertical::<N>(buf, o, stride),
-        TOP_DC_PRED8X8 => k::pred_top_dc::<N>(buf, o, stride),
-        LEFT_DC_PRED8X8 => k::pred_left_dc::<N>(buf, o, stride),
-        DC_128_PRED8X8 => k::pred_dc128::<N>(buf, o, stride),
-        _ => unreachable!(),
-    })
+    simd.vectorize(
+        #[inline(always)]
+        || match MODE {
+            PLANE_PRED8X8 => true_motion::<S, N>(simd, buf, o, stride),
+            DC_PRED8X8 => k::pred_dc::<N>(buf, o, stride),
+            HOR_PRED8X8 => k::pred_horizontal::<N>(buf, o, stride),
+            VERT_PRED8X8 => k::pred_vertical::<N>(buf, o, stride),
+            TOP_DC_PRED8X8 => k::pred_top_dc::<N>(buf, o, stride),
+            LEFT_DC_PRED8X8 => k::pred_left_dc::<N>(buf, o, stride),
+            DC_128_PRED8X8 => k::pred_dc128::<N>(buf, o, stride),
+            _ => unreachable!(),
+        },
+    )
 }
 
 fn block4<S: Backend, const MODE: usize>(
@@ -57,19 +60,22 @@ fn block4<S: Backend, const MODE: usize>(
     tr: &[u8; 4],
 ) {
     let simd = S::detected();
-    simd.vectorize(|| match MODE {
-        VERT_PRED => k::pred4x4_vertical(buf, o, stride, tr),
-        HOR_PRED => k::pred4x4_horizontal(buf, o, stride),
-        DC_PRED => k::pred4x4_dc(buf, o, stride),
-        DIAG_DOWN_LEFT_PRED => k::pred4x4_down_left(buf, o, stride, tr),
-        DIAG_DOWN_RIGHT_PRED => k::pred4x4_down_right(buf, o, stride),
-        VERT_RIGHT_PRED => k::pred4x4_vertical_right(buf, o, stride),
-        HOR_DOWN_PRED => k::pred4x4_horizontal_down(buf, o, stride),
-        VERT_LEFT_PRED => k::pred4x4_vertical_left(buf, o, stride, tr),
-        HOR_UP_PRED => k::pred4x4_horizontal_up(buf, o, stride),
-        TM_VP8_PRED => true_motion::<S, 4>(simd, buf, o, stride),
-        _ => unreachable!(),
-    })
+    simd.vectorize(
+        #[inline(always)]
+        || match MODE {
+            VERT_PRED => k::pred4x4_vertical(buf, o, stride, tr),
+            HOR_PRED => k::pred4x4_horizontal(buf, o, stride),
+            DC_PRED => k::pred4x4_dc(buf, o, stride),
+            DIAG_DOWN_LEFT_PRED => k::pred4x4_down_left(buf, o, stride, tr),
+            DIAG_DOWN_RIGHT_PRED => k::pred4x4_down_right(buf, o, stride),
+            VERT_RIGHT_PRED => k::pred4x4_vertical_right(buf, o, stride),
+            HOR_DOWN_PRED => k::pred4x4_horizontal_down(buf, o, stride),
+            VERT_LEFT_PRED => k::pred4x4_vertical_left(buf, o, stride, tr),
+            HOR_UP_PRED => k::pred4x4_horizontal_up(buf, o, stride),
+            TM_VP8_PRED => true_motion::<S, 4>(simd, buf, o, stride),
+            _ => unreachable!(),
+        },
+    )
 }
 
 macro_rules! predictors {

@@ -44,7 +44,12 @@ unsafe extern "C" fn pred_add_0_c<B: LosslessOps>(
     };
     // SAFETY: the caller (checkasm) passes `out` valid for `n` writable
     // pixels.
-    unsafe { B::run(|| k::pred_add_0(slice::from_raw_parts_mut(out, n))) }
+    unsafe {
+        B::run(
+            #[inline(always)]
+            || k::pred_add_0(slice::from_raw_parts_mut(out, n)),
+        )
+    }
 }
 
 unsafe extern "C" fn pred_add_1_c<B: LosslessOps>(
@@ -84,14 +89,17 @@ macro_rules! pred_tramp {
             unsafe {
                 let left = if $l { *out.sub(1) } else { 0 };
                 let top_left = if $tl { *upper.sub(1) } else { 0 };
-                B::run(|| {
-                    k::$kernel(
-                        slice::from_raw_parts_mut(out, n),
-                        slice::from_raw_parts(upper, n + $tr as usize),
-                        left,
-                        top_left,
-                    )
-                });
+                B::run(
+                    #[inline(always)]
+                    || {
+                        k::$kernel(
+                            slice::from_raw_parts_mut(out, n),
+                            slice::from_raw_parts(upper, n + $tr as usize),
+                            left,
+                            top_left,
+                        )
+                    },
+                );
             }
         }
     };
@@ -120,9 +128,54 @@ pred_tramp!(pred_add_7_c, pred_add_7, true, false, false);
 pred_tramp!(pred_add_8_c, pred_add_8, false, true, false);
 pred_tramp!(pred_add_9_c, pred_add_9, false, false, true);
 pred_tramp!(pred_add_10_c, pred_add_10, true, true, true);
-pred_tramp!(pred_add_11_c, pred_add_11, true, true, false);
-pred_tramp!(pred_add_12_c, pred_add_12, true, true, false);
-pred_tramp!(pred_add_13_c, pred_add_13, true, true, false);
+unsafe extern "C" fn nonlinear<B: LosslessOps, const MODE: usize>(
+    inp: *const u32,
+    upper: *const u32,
+    n: c_int,
+    out: *mut u32,
+) {
+    debug_assert_eq!(inp, out.cast_const());
+    let Some(n) = count(n).filter(|&n| n != 0) else {
+        return;
+    };
+    // SAFETY: the caller supplies disjoint rows, the preceding left and top-left
+    // samples, and n readable upper pixels and writable output pixels.
+    unsafe {
+        let left = *out.sub(1);
+        let tl = *upper.sub(1);
+        B::nonlinear::<MODE>(
+            slice::from_raw_parts_mut(out, n),
+            slice::from_raw_parts(upper, n),
+            left,
+            tl,
+        );
+    }
+}
+
+unsafe extern "C" fn nonlinear_pair<B: LosslessOps, const MODE: usize>(
+    inp: *const u32,
+    upper: *const u32,
+    n: c_int,
+    out: *mut u32,
+    in_b: *const u32,
+    out_b: *mut u32,
+) {
+    debug_assert_eq!((inp, in_b), (out.cast_const(), out_b.cast_const()));
+    let Some(n) = count(n).filter(|&n| n != 0) else {
+        return;
+    };
+    // SAFETY: the caller supplies disjoint rows of n pixels and a readable
+    // preceding pixel for each of the three rows.
+    unsafe {
+        let seeds = [*out.sub(1), *out_b.sub(1), *upper.sub(1)];
+        B::pair::<MODE>(
+            slice::from_raw_parts_mut(out, n),
+            slice::from_raw_parts_mut(out_b, n),
+            slice::from_raw_parts(upper, n),
+            seeds,
+        );
+    }
+}
 
 /* The lower row after the upper, over its output. */
 macro_rules! pair_tramp {
@@ -158,9 +211,6 @@ pair_tramp!(pred_add_pair_7_c, pred_add_7_c);
 pair_tramp!(pred_add_pair_8_c, pred_add_8_c);
 pair_tramp!(pred_add_pair_9_c, pred_add_9_c);
 pair_tramp!(pred_add_pair_10_c, pred_add_10_c);
-pair_tramp!(pred_add_pair_11_c, pred_add_11_c);
-pair_tramp!(pred_add_pair_12_c, pred_add_12_c);
-pair_tramp!(pred_add_pair_13_c, pred_add_13_c);
 
 /* The green predictors read out[-1] and upper[-1..=n]; mode 1 no upper. */
 macro_rules! green_tramp {
@@ -183,13 +233,16 @@ macro_rules! green_tramp {
                 } else {
                     &[]
                 };
-                B::run(|| {
-                    k::$kernel(
-                        slice::from_raw_parts_mut(out.sub(1), n + 1),
-                        above,
-                        slice::from_raw_parts(res, n),
-                    )
-                });
+                B::run(
+                    #[inline(always)]
+                    || {
+                        k::$kernel(
+                            slice::from_raw_parts_mut(out.sub(1), n + 1),
+                            above,
+                            slice::from_raw_parts(res, n),
+                        )
+                    },
+                );
             }
         }
     };
@@ -225,7 +278,10 @@ unsafe extern "C" fn add_green_c<B: LosslessOps>(
         if dst.cast_const() != src {
             std::ptr::copy(src, dst, n);
         }
-        B::run(|| k::add_green(slice::from_raw_parts_mut(dst, n)));
+        B::run(
+            #[inline(always)]
+            || k::add_green(slice::from_raw_parts_mut(dst, n)),
+        );
     }
 }
 
@@ -240,12 +296,15 @@ unsafe extern "C" fn extract_green_c<B: LosslessOps>(
     // SAFETY: the caller (checkasm) passes `dst` valid for `n` writable bytes
     // and `src` for `n` readable ARGB pixels, not overlapping.
     unsafe {
-        B::run(|| {
-            k::extract_green(
-                slice::from_raw_parts_mut(dst, n),
-                slice::from_raw_parts(src, 4 * n),
-            )
-        })
+        B::run(
+            #[inline(always)]
+            || {
+                k::extract_green(
+                    slice::from_raw_parts_mut(dst, n),
+                    slice::from_raw_parts(src, 4 * n),
+                )
+            },
+        )
     }
 }
 
@@ -264,17 +323,21 @@ unsafe extern "C" fn map_color32_c<B: LosslessOps>(
     unsafe {
         let palette = slice::from_raw_parts(palette, 256);
         if dst.cast_const() == src {
-            B::run(|| {
-                k::map_color32_inplace(slice::from_raw_parts_mut(dst, n), palette)
-            });
+            B::run(
+                #[inline(always)]
+                || k::map_color32_inplace(slice::from_raw_parts_mut(dst, n), palette),
+            );
         } else {
-            B::run(|| {
-                k::map_color32(
-                    slice::from_raw_parts_mut(dst, n),
-                    slice::from_raw_parts(src, n),
-                    palette,
-                )
-            });
+            B::run(
+                #[inline(always)]
+                || {
+                    k::map_color32(
+                        slice::from_raw_parts_mut(dst, n),
+                        slice::from_raw_parts(src, n),
+                        palette,
+                    )
+                },
+            );
         }
     }
 }
@@ -318,7 +381,7 @@ unsafe extern "C" fn color_row_c<B: LosslessOps>(
         if dst.cast_const() != src {
             row.copy_from_slice(slice::from_raw_parts(src, n));
         }
-        B::run(|| k::color_row(row, mult));
+        B::color(row, mult);
     }
 }
 
@@ -333,12 +396,15 @@ unsafe extern "C" fn blend_row_argb_c<B: LosslessOps>(
     // SAFETY: the caller (checkasm) passes `dst` writable and `src` readable
     // for `n` ARGB pixels each, not overlapping.
     unsafe {
-        B::run(|| {
-            k::blend_row_argb(
-                slice::from_raw_parts_mut(dst, n),
-                slice::from_raw_parts(src, n),
-            )
-        })
+        B::run(
+            #[inline(always)]
+            || {
+                k::blend_row_argb(
+                    slice::from_raw_parts_mut(dst, n),
+                    slice::from_raw_parts(src, n),
+                )
+            },
+        )
     }
 }
 
@@ -353,12 +419,15 @@ unsafe extern "C" fn blend_row_argb_premult_c<B: LosslessOps>(
     // SAFETY: the caller (checkasm) passes `dst` writable and `src` readable
     // for `n` ARGB pixels each, not overlapping.
     unsafe {
-        B::run(|| {
-            k::blend_row_argb_premult(
-                slice::from_raw_parts_mut(dst, n),
-                slice::from_raw_parts(src, n),
-            )
-        })
+        B::run(
+            #[inline(always)]
+            || {
+                k::blend_row_argb_premult(
+                    slice::from_raw_parts_mut(dst, n),
+                    slice::from_raw_parts(src, n),
+                )
+            },
+        )
     }
 }
 
@@ -387,9 +456,9 @@ impl WPDLosslessDSP {
                 pred_add_8_c::<B>,
                 pred_add_9_c::<B>,
                 pred_add_10_c::<B>,
-                pred_add_11_c::<B>,
-                pred_add_12_c::<B>,
-                pred_add_13_c::<B>,
+                nonlinear::<B, 11>,
+                nonlinear::<B, 12>,
+                nonlinear::<B, 13>,
             ],
             pred_add_pair: [
                 pred_add_pair_0_c::<B>,
@@ -403,9 +472,9 @@ impl WPDLosslessDSP {
                 pred_add_pair_8_c::<B>,
                 pred_add_pair_9_c::<B>,
                 pred_add_pair_10_c::<B>,
-                pred_add_pair_11_c::<B>,
-                pred_add_pair_12_c::<B>,
-                pred_add_pair_13_c::<B>,
+                nonlinear_pair::<B, 11>,
+                nonlinear_pair::<B, 12>,
+                nonlinear_pair::<B, 13>,
             ],
             extract_green: extract_green_c::<B>,
             map_color32: map_color32_c::<B>,
