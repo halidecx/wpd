@@ -253,6 +253,49 @@ fn blend<S: Simd, const PRE: bool>(s: S, dst: &mut [u8], src: &[u8]) {
 }
 
 impl<S: Backend> LosslessOps for S {
+    fn palette(row: &mut [u8], palette: &[u32]) {
+        let s = S::detected();
+        s.vectorize(
+            #[inline(always)]
+            move || {
+                use fearless_simd::{u32x8, u8x32};
+                let colors = &palette[..256];
+                let byte = if cfg!(target_endian = "little") {
+                    16
+                } else {
+                    8
+                };
+                let mask = 255 << byte;
+                // Indexed frames often contain long solid runs. One palette
+                // lookup fills 32 pixels when all their green indices agree.
+                let (tiles, tail) = row.as_chunks_mut::<128>();
+                for tile in tiles {
+                    let index = usize::from(tile[2]);
+                    let sample = u32x8::splat(s, (index as u32) << byte);
+                    let lanes = tile.as_chunks::<32>().0;
+                    let indicator = (u8x32::load_array_ref(s, &lanes[0])
+                        .bitcast::<u32x8<S>>()
+                        ^ sample)
+                        | (u8x32::load_array_ref(s, &lanes[1]).bitcast::<u32x8<S>>()
+                            ^ sample)
+                        | (u8x32::load_array_ref(s, &lanes[2]).bitcast::<u32x8<S>>()
+                            ^ sample)
+                        | (u8x32::load_array_ref(s, &lanes[3]).bitcast::<u32x8<S>>()
+                            ^ sample);
+                    if (indicator & mask).simd_eq(0).all_true() {
+                        let color =
+                            u32x8::splat(s, colors[index]).bitcast::<u8x32<S>>();
+                        for part in tile.as_chunks_mut::<32>().0 {
+                            color.store_slice(part);
+                        }
+                    } else {
+                        k::map_color32_inplace(tile, colors);
+                    }
+                }
+                k::map_color32_inplace(tail, colors);
+            },
+        );
+    }
     fn green(row: &mut [u32]) {
         if cfg!(target_endian = "big") {
             return k::add_green(row);
@@ -455,6 +498,7 @@ impl<S: Backend> LosslessOps for S {
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 mod dispatch {
     use super::{k, Backend, LosslessOps, Vp8lDsp};
+    use zerocopy::IntoBytes;
     fn predict<S: Backend, const MODE: usize>(
         plane: &mut [u32],
         out: usize,
@@ -541,12 +585,7 @@ mod dispatch {
             pred_add: modes!(predict, S),
             pred_add_pair: pairs,
             pred_green: modes!(green, S),
-            map_color32: |row, pal| {
-                S::detected().vectorize(
-                    #[inline(always)]
-                    move || k::map_color32_pixels(row, pal),
-                )
-            },
+            map_color32: |row, pal| S::palette(row.as_mut_bytes(), pal),
             color_row: S::color,
             extract_green: |dst, src| {
                 S::detected().vectorize(

@@ -70,7 +70,7 @@ fn simple_pixels<S: Simd>(
 }
 
 #[inline(always)]
-fn simple_tile<S: Simd, const V: bool>(
+fn simple_tile<S: Backend, const V: bool>(
     s: S,
     buf: &mut [u8],
     stride: usize,
@@ -93,9 +93,42 @@ fn simple_tile<S: Simd, const V: bool>(
         for (j, row) in block.as_chunks_mut::<16>().0.iter_mut().enumerate() {
             row.copy_from_slice(&buf[(y + j) * stride..][..16]);
         }
-        let pixels = u8x16::load_four_interleaved(s, &block);
+        let pixels = if S::BYTE_SHUFFLE {
+            u8x16::load_four_interleaved(s, &block)
+        } else {
+            let rows = block.as_chunks::<16>().0;
+            let words: [_; 4] = core::array::from_fn(|j| {
+                u8x16::load_array_ref(s, &rows[j]).bitcast::<fearless_simd::u32x4<S>>()
+            });
+            core::array::from_fn(|c| {
+                let [r0, r1, r2, r3] = words.map(|v| {
+                    ((v >> (8 * c) as u32) & 255).bitcast::<fearless_simd::i32x4<S>>()
+                });
+                r0.saturating_narrow(r1)
+                    .bitcast::<u16x8<S>>()
+                    .relaxed_narrow(r2.saturating_narrow(r3).bitcast())
+            })
+        };
         if let Some((p, q)) = simple_pixels(s, pixels, limits) {
-            u8x16::store_four_interleaved([pixels[0], p, q, pixels[3]], &mut block);
+            if S::BYTE_SHUFFLE {
+                u8x16::store_four_interleaved([pixels[0], p, q, pixels[3]], &mut block);
+            } else {
+                let (lo, hi) = pixels[0].interleave(p);
+                let (a, b) = q.interleave(pixels[3]);
+                let unpack = |x: u8x16<S>, y: u8x16<S>| {
+                    x.bitcast::<u16x8<S>>().interleave(y.bitcast::<u16x8<S>>())
+                };
+                let (r0, r1) = unpack(lo, a);
+                let (r2, r3) = unpack(hi, b);
+                for (row, v) in block
+                    .as_chunks_mut::<16>()
+                    .0
+                    .iter_mut()
+                    .zip([r0, r1, r2, r3])
+                {
+                    v.bitcast::<u8x16<S>>().store_slice(row);
+                }
+            }
             for (j, row) in block.as_chunks::<16>().0.iter().enumerate() {
                 buf[(y + j) * stride..][..16].copy_from_slice(row);
             }
@@ -448,8 +481,7 @@ pub fn chroma<S: Backend>(
     );
 }
 
-// Four columns share a transform. The upper lanes duplicate the low half
-// so the transpose and multiply can stay in 128-bit registers.
+// Four columns share a transform in the low words of a 128-bit register.
 #[inline(always)]
 fn transpose<S: Simd>(r: [i16x8<S>; 4]) -> [i16x8<S>; 4] {
     use fearless_simd::{i32x4, i64x2};
@@ -458,9 +490,13 @@ fn transpose<S: Simd>(r: [i16x8<S>; 4]) -> [i16x8<S>; 4] {
     let (lo, hi) = a.interleave(b);
     let lo = lo.bitcast::<i64x2<S>>();
     let hi = hi.bitcast::<i64x2<S>>();
-    let (c0, c1) = lo.interleave(lo);
-    let (c2, c3) = hi.interleave(hi);
-    [c0.bitcast(), c1.bitcast(), c2.bitcast(), c3.bitcast()]
+    // Only the low four words participate in the next pass.
+    [
+        lo.bitcast(),
+        lo.interleave(lo).1.bitcast(),
+        hi.bitcast(),
+        hi.interleave(hi).1.bitcast(),
+    ]
 }
 
 #[inline(always)]
@@ -493,9 +529,14 @@ fn transform<S: Simd, const WHT: bool, const ARMV6: bool>(
     s: S,
     input: &[i16; 16],
 ) -> [i16x8<S>; 4] {
-    let rows = core::array::from_fn(|i| {
-        i16x8::load_array(s, core::array::from_fn(|j| input[i * 4 + j % 4]))
-    });
+    let first = i16x8::from_slice(s, &input[..8]).bitcast::<fearless_simd::i64x2<S>>();
+    let last = i16x8::from_slice(s, &input[8..]).bitcast::<fearless_simd::i64x2<S>>();
+    let rows = [
+        first.bitcast(),
+        first.interleave(first).1.bitcast(),
+        last.bitcast(),
+        last.interleave(last).1.bitcast(),
+    ];
     let mut cols = transpose(transform_pass::<S, WHT>(rows));
     let round_first =
         WHT || ARMV6 || cfg!(any(target_arch = "x86", target_arch = "x86_64"));
