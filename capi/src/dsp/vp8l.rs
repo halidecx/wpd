@@ -310,10 +310,7 @@ unsafe extern "C" fn add_green_c<B: LosslessOps>(
         if dst.cast_const() != src {
             std::ptr::copy(src, dst, n);
         }
-        B::run(
-            #[inline(always)]
-            || k::add_green(slice::from_raw_parts_mut(dst, n)),
-        );
+        B::green(slice::from_raw_parts_mut(dst, n));
     }
 }
 

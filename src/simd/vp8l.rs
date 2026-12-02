@@ -253,6 +253,27 @@ fn blend<S: Simd, const PRE: bool>(s: S, dst: &mut [u8], src: &[u8]) {
 }
 
 impl<S: Backend> LosslessOps for S {
+    fn green(row: &mut [u32]) {
+        if cfg!(target_endian = "big") {
+            return k::add_green(row);
+        }
+        let s = S::detected();
+        s.vectorize(
+            #[inline(always)]
+            move || {
+                let (full, tail) = row.as_chunks_mut::<8>();
+                for px in full {
+                    let v = fearless_simd::u32x8::load_array_ref(s, px);
+                    let g = v & 0x00ff0000;
+                    (v.bitcast::<fearless_simd::u8x32<S>>()
+                        + ((g >> 8) | (g << 8)).bitcast::<fearless_simd::u8x32<S>>())
+                    .bitcast::<fearless_simd::u32x8<S>>()
+                    .store_slice(px);
+                }
+                k::add_green(tail);
+            },
+        );
+    }
     fn blend<const PRE: bool>(dst: &mut [u8], src: &[u8]) {
         if cfg!(target_endian = "big") {
             return if PRE {
@@ -533,12 +554,7 @@ mod dispatch {
                     move || k::extract_green(dst, src),
                 )
             },
-            add_green: |row| {
-                S::detected().vectorize(
-                    #[inline(always)]
-                    move || k::add_green(row),
-                )
-            },
+            add_green: S::green,
             blend_row_argb: S::blend::<false>,
             blend_row_argb_premult: S::blend::<true>,
             expand_alpha_nibbles: S::BYTE_SHUFFLE.then_some(S::alpha_indices),

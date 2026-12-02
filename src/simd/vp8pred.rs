@@ -108,9 +108,9 @@ macro_rules! predictors {
 
 pub fn table<S: Backend>() -> Vp8Pred {
     Vp8Pred {
-        pred4x4: predictors!(block4, S, 4),
-        pred8x8: predictors!(block, S, 8),
-        pred16x16: predictors!(block, S, 16),
+        pred4x4: predictors!(block4, S::Block, 4),
+        pred8x8: predictors!(block, S::Block, 8),
+        pred16x16: predictors!(block, S::Block, 16),
     }
 }
 
