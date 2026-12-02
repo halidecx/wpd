@@ -249,7 +249,23 @@ macro_rules! green_tramp {
 }
 
 green_tramp!(pred_green_0_c, pred_green_0, true);
-green_tramp!(pred_green_1_c, pred_green_1, false);
+unsafe extern "C" fn pred_green_1_c<B: LosslessOps>(
+    res: *const u32,
+    _upper: *const u8,
+    n: c_int,
+    out: *mut u8,
+) {
+    let Some(n) = count(n) else { return };
+    // SAFETY: the caller supplies n disjoint residuals and writable green pixels
+    // with one readable left neighbor.
+    unsafe {
+        B::green_left(
+            slice::from_raw_parts_mut(out.sub(1), n + 1),
+            slice::from_raw_parts(res, n),
+        );
+    }
+}
+
 green_tramp!(pred_green_2_c, pred_green_2, true);
 green_tramp!(pred_green_3_c, pred_green_3, true);
 green_tramp!(pred_green_4_c, pred_green_4, true);
@@ -399,7 +415,7 @@ unsafe extern "C" fn blend_row_argb_c<B: LosslessOps>(
         B::run(
             #[inline(always)]
             || {
-                k::blend_row_argb(
+                B::blend::<false>(
                     slice::from_raw_parts_mut(dst, n),
                     slice::from_raw_parts(src, n),
                 )
@@ -422,7 +438,7 @@ unsafe extern "C" fn blend_row_argb_premult_c<B: LosslessOps>(
         B::run(
             #[inline(always)]
             || {
-                k::blend_row_argb_premult(
+                B::blend::<true>(
                     slice::from_raw_parts_mut(dst, n),
                     slice::from_raw_parts(src, n),
                 )

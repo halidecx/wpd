@@ -2,6 +2,8 @@
 
 A fast Rust WebP decoder with portable SIMD and a C ABI.
 
+The timings below were recorded with the previous handwritten assembly backend.
+
 | Image               | Output   | image-webp (ms) | libwebp (ms) | wpd (ms) | libwebp / wpd |
 | ------------------- | -------- | --------------: | -----------: | -------: | ------------: |
 | lossy.webp          | YUV420P  |               — |       180.40 |   173.56 |         1.04x |

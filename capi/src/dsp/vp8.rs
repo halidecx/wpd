@@ -329,6 +329,74 @@ unsafe extern "C" fn idct_dc_add4uv_c<B: FilterOps>(
     }
 }
 
+#[cfg(feature = "asm")]
+unsafe fn tile_plane<'a, const N: usize>(
+    dst: *mut u8,
+    stride: usize,
+    edges: c_int,
+) -> (&'a mut [u8], usize) {
+    let back = if edges & 2 != 0 {
+        4 * stride
+    } else if edges & 1 != 0 {
+        4
+    } else {
+        0
+    };
+    // SAFETY: the caller supplies N writable rows and the selected top or left
+    // halo in the same allocation. The last byte is at (N-1)*stride + N-1.
+    (
+        unsafe {
+            slice::from_raw_parts_mut(dst.sub(back), back + (N - 1) * stride + N)
+        },
+        back,
+    )
+}
+#[cfg(feature = "asm")]
+unsafe extern "C" fn tiled<S: wpd::simd::Backend>(
+    dst: *mut u8,
+    stride: isize,
+    e: c_int,
+    be: c_int,
+    i: c_int,
+    h: c_int,
+    edges: c_int,
+) {
+    // SAFETY: the caller supplies the writable 16x16 tile and selected halo.
+    let (dst, o) = unsafe { tile_plane::<16>(dst, stride as usize, edges) };
+    wpd::simd::vp8::luma::<S>(dst, o, stride as usize, e, be, i, h, edges as u32);
+}
+#[cfg(feature = "asm")]
+unsafe extern "C" fn tiled_uv<S: wpd::simd::Backend>(
+    u: *mut u8,
+    v: *mut u8,
+    stride: isize,
+    e: c_int,
+    be: c_int,
+    i: c_int,
+    h: c_int,
+    edges: c_int,
+) {
+    // SAFETY: each plane supplies a disjoint 8x8 tile and selected halo.
+    let ((u, ou), (v, ov)) = unsafe {
+        (
+            tile_plane::<8>(u, stride as usize, edges),
+            tile_plane::<8>(v, stride as usize, edges),
+        )
+    };
+    wpd::simd::vp8::chroma::<S>(
+        u,
+        ou,
+        v,
+        ov,
+        stride as usize,
+        e,
+        be,
+        i,
+        h,
+        edges as u32,
+    );
+}
+
 /// Fills `*c` with the VP8 transform and loop filter kernels for the running
 /// CPU.
 ///
@@ -373,8 +441,13 @@ pub unsafe extern "C" fn ff_vp8dsp_init(c: *mut VP8DSPContext) {
         }
     }
     #[cfg(feature = "asm")]
-    let table = wpd::with_simd_backend!(wpd::cpu::flags(), |S| table::<S>())
-        .unwrap_or_else(table::<Scalar>);
+    let table = wpd::with_simd_backend!(wpd::cpu::flags(), |S| {
+        let mut table = table::<S>();
+        table.vp8_loop_filter16y = tiled::<S>;
+        table.vp8_loop_filter8uv = tiled_uv::<S>;
+        table
+    })
+    .unwrap_or_else(table::<Scalar>);
     #[cfg(not(feature = "asm"))]
     let table = table::<Scalar>();
     // SAFETY: `c` is valid for a write of one `VP8DSPContext` per this

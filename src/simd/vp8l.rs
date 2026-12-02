@@ -52,6 +52,30 @@ fn predictor<S: Simd, const MODE: usize>(
     left: u32,
     top_left: u32,
 ) {
+    // A run of zero residuals over identical left and top-left samples
+    // reproduces the upper row exactly in modes 11 and 12.
+    let mut copied = 0;
+    if MODE != 13 && left == top_left {
+        for (dst, src) in out
+            .as_chunks_mut::<16>()
+            .0
+            .iter_mut()
+            .zip(upper.as_chunks::<16>().0)
+        {
+            if dst.iter().any(|&x| x != 0) {
+                break;
+            }
+            *dst = *src;
+            copied += 16;
+        }
+    }
+    let (left, top_left) = if copied > 0 {
+        (upper[copied - 1], upper[copied - 1])
+    } else {
+        (left, top_left)
+    };
+    let out = &mut out[copied..];
+    let upper = &upper[copied..];
     let mut l = pixel(s, left);
     let mut tl = pixel(s, top_left);
     for (o, &top) in out.iter_mut().zip(upper) {
@@ -62,8 +86,8 @@ fn predictor<S: Simd, const MODE: usize>(
     }
 }
 
-// The lower pixel trails the upper one by a column. Its top is already
-// available, so both carried predictors can run in the same register.
+// Keep the top row four pixels ahead. The two carries then advance
+// independently inside each group, including for modes that read top-left.
 #[inline(always)]
 fn paired<S: Simd, const MODE: usize>(
     s: S,
@@ -72,29 +96,58 @@ fn paired<S: Simd, const MODE: usize>(
     upper: &[u32],
     seeds: [u32; 3],
 ) {
-    if out.is_empty() {
+    let [left, lower_left, tl] = seeds;
+    if MODE != 13
+        && left == tl
+        && lower_left == left
+        && out.iter().all(|&x| x == 0)
+        && below.iter().all(|&x| x == 0)
+    {
+        out.copy_from_slice(upper);
+        below.copy_from_slice(upper);
         return;
     }
-    let [left, lower_left, top_left] = seeds;
-    let pair =
-        |a, b| fearless_simd::u32x4::load_array(s, [a, b, 0, 0]).bitcast::<u8x16<S>>();
-    predictor::<S, MODE>(s, &mut out[..1], upper, left, top_left);
-    let mut l = pair(out[0], lower_left);
-    let mut tl = pair(upper[0], left);
-    let mut top = out[0];
-    for ((o, b), &u) in out[1..].iter_mut().zip(below.iter_mut()).zip(&upper[1..]) {
-        let t = pair(u, top);
-        l = step::<S, MODE>(l, t, tl) + pair(*o, *b);
-        let [x, y, _, _] = l.bitcast::<fearless_simd::u32x4<S>>().to_array();
-        *o = x;
-        *b = y;
-        top = x;
-        tl = t;
+    let n = out.len();
+    if n < 8 {
+        predictor::<S, MODE>(s, out, upper, left, tl);
+        predictor::<S, MODE>(s, below, out, lower_left, left);
+        return;
     }
-    let n = out.len() - 1;
-    let left = if n == 0 { lower_left } else { below[n - 1] };
-    let tl = if n == 0 { seeds[0] } else { out[n - 1] };
-    predictor::<S, MODE>(s, &mut below[n..], &out[n..], left, tl);
+    let quad =
+        |a, b| fearless_simd::u32x4::load_array(s, [a, b, 0, 0]).bitcast::<u8x16<S>>();
+    predictor::<S, MODE>(s, &mut out[..4], upper, left, tl);
+    let mut carry = quad(out[3], lower_left);
+    let mut corner = quad(upper[3], left);
+    let full = n / 4 * 4;
+    for start in (4..full).step_by(4) {
+        let (done, rest) = out.split_at_mut(start);
+        let prev = &done[start - 4..];
+        for j in 0..4 {
+            let t = quad(upper[start + j], prev[j]);
+            let b = &mut below[start + j - 4];
+            carry = step::<S, MODE>(carry, t, corner) + quad(rest[j], *b);
+            let [x, y, _, _] = carry.bitcast::<fearless_simd::u32x4<S>>().to_array();
+            rest[j] = x;
+            *b = y;
+            corner = t;
+        }
+    }
+    let [top_left, bot_left, _, _] =
+        carry.bitcast::<fearless_simd::u32x4<S>>().to_array();
+    predictor::<S, MODE>(
+        s,
+        &mut out[full..],
+        &upper[full..],
+        top_left,
+        upper[full - 1],
+    );
+    predictor::<S, MODE>(
+        s,
+        &mut below[full - 4..],
+        &out[full - 4..],
+        bot_left,
+        out[full - 5],
+    );
 }
 
 #[inline(always)]
@@ -131,7 +184,85 @@ fn color<S: Backend>(s: S, row: &mut [u32], mult: u32) {
     k::color_row(tail, mult);
 }
 
+const RECIPROCAL: [u32; 256] = {
+    let mut table = [0; 256];
+    let mut a = 1;
+    while a < 256 {
+        table[a] = (1 << 24) / a as u32;
+        a += 1;
+    }
+    table
+};
+
+#[inline(always)]
+fn blend<S: Simd, const PRE: bool>(s: S, dst: &mut [u8], src: &[u8]) {
+    use fearless_simd::{u32x8, u8x32};
+    let n = dst.len().min(src.len()) / 32 * 32;
+    for (d, src) in dst[..n]
+        .as_chunks_mut::<32>()
+        .0
+        .iter_mut()
+        .zip(src[..n].as_chunks::<32>().0)
+    {
+        let input = u8x32::load_array_ref(s, src);
+        let top = input.bitcast::<u32x8<S>>();
+        let a = top & 255;
+        if a.simd_eq(255).all_true() {
+            *d = *src;
+            continue;
+        }
+        if !PRE && a.simd_eq(0).all_true() {
+            continue;
+        }
+        let bottom = u8x32::load_array_ref(s, d).bitcast::<u32x8<S>>();
+        let inv = u32x8::splat(s, 256) - a;
+        let result = if PRE {
+            let mut result = u32x8::splat(s, 0);
+            for i in [0, 8, 16, 24] {
+                let x =
+                    (((top >> i) & 255) + ((((bottom >> i) & 255) * inv) >> 8)) & 255;
+                result |= x << i;
+            }
+            result
+        } else {
+            let tmp = ((bottom & 255) * inv) >> 8;
+            let alpha = a + tmp;
+            let scale =
+                u32x8::load_array(s, alpha.to_array().map(|x| RECIPROCAL[x as usize]));
+            let mut result = alpha;
+            for i in [8, 16, 24] {
+                let sum = ((top >> i) & 255) * a + ((bottom >> i) & 255) * tmp;
+                result |= ((sum * scale) >> 24) << i;
+            }
+            a.simd_eq(0).select(bottom, result)
+        };
+        a.simd_eq(255)
+            .select(top, result)
+            .bitcast::<u8x32<S>>()
+            .store_slice(d);
+    }
+    if PRE {
+        k::blend_row_argb_premult(&mut dst[n..], &src[n..]);
+    } else {
+        k::blend_row_argb(&mut dst[n..], &src[n..]);
+    }
+}
+
 impl<S: Backend> LosslessOps for S {
+    fn blend<const PRE: bool>(dst: &mut [u8], src: &[u8]) {
+        if cfg!(target_endian = "big") {
+            return if PRE {
+                k::blend_row_argb_premult(dst, src)
+            } else {
+                k::blend_row_argb(dst, src)
+            };
+        }
+        let s = S::detected();
+        s.vectorize(
+            #[inline(always)]
+            || blend::<S, PRE>(s, dst, src),
+        );
+    }
     fn nonlinear<const MODE: usize>(
         out: &mut [u32],
         upper: &[u32],
@@ -165,27 +296,55 @@ impl<S: Backend> LosslessOps for S {
     }
 
     #[inline]
-    fn left(out: &mut [u32], mut seed: u32) {
+    fn left(out: &mut [u32], seed: u32) {
         let s = S::detected();
         s.vectorize(
             #[inline(always)]
             || {
                 let (blocks, tail) = out.as_chunks_mut::<4>();
                 let zero = u8x16::splat(s, 0);
-                for x in blocks {
-                    let v = u8x16::from_slice(s, x.as_bytes());
-                    let pair = v + zero.slide::<12>(v);
-                    let prefix = pair + zero.slide::<8>(pair);
-                    let carry = [seed; 4];
-                    (prefix + u8x16::from_slice(s, carry.as_bytes()))
-                        .store_slice(x.as_mut_bytes());
-                    seed = x[3];
+                let mut carry =
+                    fearless_simd::u32x4::splat(s, seed).bitcast::<u8x16<S>>();
+                for block in blocks {
+                    let v = u8x16::from_slice(s, block.as_bytes());
+                    let pairs = v + zero.slide::<12>(v);
+                    let sums = pairs + zero.slide::<8>(pairs);
+                    (carry + sums).store_slice(block.as_mut_bytes());
+                    let last = sums.bitcast::<fearless_simd::u32x4<S>>().to_array()[3];
+                    carry += fearless_simd::u32x4::splat(s, last).bitcast::<u8x16<S>>();
                 }
-                k::pred_add_1(tail, seed);
+                k::pred_add_1(tail, low_pixel(carry));
             },
         )
     }
 
+    fn green_left(row: &mut [u8], res: &[u32]) {
+        let s = S::detected();
+        s.vectorize(
+            #[inline(always)]
+            || {
+                let (seed, out) = row.split_at_mut(1);
+                let mut carry = u8x16::splat(s, seed[0]);
+                let (blocks, tail) = res.as_chunks::<16>();
+                let zero = u8x16::splat(s, 0);
+                for (dst, r) in out.as_chunks_mut::<16>().0.iter_mut().zip(blocks) {
+                    let [_, _, mut g, _] =
+                        u8x16::load_four_interleaved(s, r.as_bytes());
+                    g += zero.slide::<15>(g);
+                    g += zero.slide::<14>(g);
+                    g += zero.slide::<12>(g);
+                    g += zero.slide::<8>(g);
+                    (carry + g).store_slice(dst);
+                    carry += u8x16::splat(s, g.to_array()[15]);
+                }
+                let mut c = carry.to_array()[0];
+                for (d, r) in out[blocks.len() * 16..].iter_mut().zip(tail) {
+                    c = c.wrapping_add(r.to_ne_bytes()[2]);
+                    *d = c;
+                }
+            },
+        );
+    }
     fn alpha_indices(dst: &mut [u8], src: &[u8], palette: &[u8; 16]) {
         let s = S::detected();
         s.vectorize(
@@ -231,6 +390,9 @@ fn predict<S: Backend, const MODE: usize>(
 }
 
 fn green<S: Backend, const MODE: usize>(row: &mut [u8], above: &[u8], res: &[u32]) {
+    if MODE == 1 {
+        return S::green_left(row, res);
+    }
     S::detected().vectorize(
         #[inline(always)]
         || (Vp8lDsp::scalar().pred_green[MODE])(row, above, res),
@@ -302,18 +464,8 @@ fn table<S: Backend>() -> Vp8lDsp {
                 || k::add_green(row),
             )
         },
-        blend_row_argb: |dst, src| {
-            S::detected().vectorize(
-                #[inline(always)]
-                || k::blend_row_argb(dst, src),
-            )
-        },
-        blend_row_argb_premult: |dst, src| {
-            S::detected().vectorize(
-                #[inline(always)]
-                || k::blend_row_argb_premult(dst, src),
-            )
-        },
+        blend_row_argb: S::blend::<false>,
+        blend_row_argb_premult: S::blend::<true>,
         expand_alpha_nibbles: S::BYTE_SHUFFLE.then_some(S::alpha_indices),
     }
 }

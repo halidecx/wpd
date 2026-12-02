@@ -710,6 +710,16 @@ impl Default for Vp8lDsp {
 }
 
 pub trait LosslessOps: super::Platform {
+    fn green_left(row: &mut [u8], res: &[u32]) {
+        pred_green_1(row, &[], res);
+    }
+    fn blend<const PRE: bool>(dst: &mut [u8], src: &[u8]) {
+        if PRE {
+            blend_row_argb_premult(dst, src)
+        } else {
+            blend_row_argb(dst, src)
+        }
+    }
     fn nonlinear<const MODE: usize>(
         out: &mut [u32],
         upper: &[u32],

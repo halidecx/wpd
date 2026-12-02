@@ -634,31 +634,8 @@ impl Vp8Dsp {
         #[cfg(feature = "asm")]
         if let Some(table) = crate::with_simd_backend!(crate::cpu::flags(), |S| {
             let mut table = Self::table::<S>();
-            table.loop_filter16y = Some(|buf, o, stride, e, be, i, h, edges| {
-                crate::simd::vp8::macroblock::<S, 16>(
-                    buf,
-                    o,
-                    stride,
-                    [e, be, i, h],
-                    edges,
-                );
-            });
-            table.loop_filter8uv = Some(|u, ou, v, ov, stride, e, be, i, h, edges| {
-                crate::simd::vp8::macroblock::<S, 8>(
-                    u,
-                    ou,
-                    stride,
-                    [e, be, i, h],
-                    edges,
-                );
-                crate::simd::vp8::macroblock::<S, 8>(
-                    v,
-                    ov,
-                    stride,
-                    [e, be, i, h],
-                    edges,
-                );
-            });
+            table.loop_filter16y = Some(crate::simd::vp8::luma::<S>);
+            table.loop_filter8uv = Some(crate::simd::vp8::chroma::<S>);
             table
         }) {
             return table;
