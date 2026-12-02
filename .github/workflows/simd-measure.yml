@@ -1,4 +1,4 @@
-name: Measure PR 43 on AArch64
+name: Measure PR 43 on AArch64 and Armv7
 on:
   push:
     branches: [bench/fearless-pr43]
@@ -28,7 +28,6 @@ jobs:
           python3 .github/workflows/pr43_measure.py
 
   arm32:
-    if: "contains(github.event.head_commit.message, '[arm32 probe]')"
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
