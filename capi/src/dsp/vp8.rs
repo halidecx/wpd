@@ -429,14 +429,14 @@ unsafe extern "C" fn arm_idct<const ARMV6: bool>(
 /// `VP8DSPContext`. Its previous contents are overwritten without being read.
 #[no_mangle]
 pub unsafe extern "C" fn ff_vp8dsp_init(c: *mut VP8DSPContext) {
-    fn table<B: FilterOps>() -> VP8DSPContext {
+    fn table<B: FilterOps, T: FilterOps>() -> VP8DSPContext {
         VP8DSPContext {
-            vp8_luma_dc_wht: luma_dc_wht_c::<B>,
-            vp8_luma_dc_wht_dc: luma_dc_wht_dc_c::<B>,
-            vp8_idct_add: idct_add_c::<B>,
-            vp8_idct_dc_add: idct_dc_add_c::<B>,
-            vp8_idct_dc_add4y: idct_dc_four::<B, false>,
-            vp8_idct_dc_add4uv: idct_dc_four::<B, true>,
+            vp8_luma_dc_wht: luma_dc_wht_c::<T>,
+            vp8_luma_dc_wht_dc: luma_dc_wht_dc_c::<T>,
+            vp8_idct_add: idct_add_c::<T>,
+            vp8_idct_dc_add: idct_dc_add_c::<T>,
+            vp8_idct_dc_add4y: idct_dc_four::<T, false>,
+            vp8_idct_dc_add4uv: idct_dc_four::<T, true>,
 
             vp8_v_loop_filter16y: v_loop_filter16y_c::<B>,
             vp8_h_loop_filter16y: h_loop_filter16y_c::<B>,
@@ -465,14 +465,14 @@ pub unsafe extern "C" fn ff_vp8dsp_init(c: *mut VP8DSPContext) {
     }
     #[cfg(feature = "asm")]
     let table = wpd::with_simd_backend!(wpd::cpu::flags(), |S| {
-        let mut table = table::<S>();
+        let mut table = table::<S, <S as wpd::simd::Backend>::Block>();
         table.vp8_loop_filter16y = tiled::<S>;
         table.vp8_loop_filter8uv = tiled_uv::<S>;
         table
     })
-    .unwrap_or_else(table::<Scalar>);
+    .unwrap_or_else(table::<Scalar, Scalar>);
     #[cfg(not(feature = "asm"))]
-    let table = table::<Scalar>();
+    let table = table::<Scalar, Scalar>();
     #[cfg(all(feature = "asm", target_arch = "arm"))]
     let table = {
         use wpd::cpu::CpuFlags;

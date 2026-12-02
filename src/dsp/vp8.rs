@@ -268,7 +268,7 @@ mod tests {
         if !std::arch::is_x86_feature_detected!("sse2") {
             return;
         }
-        let dsp = Vp8Dsp::table::<crate::simd::Sse2>();
+        let dsp = Vp8Dsp::table::<crate::simd::Sse2, crate::simd::Sse2>();
         for dc in [32763, 32764, 32765, 32766, 32767] {
             let want = if dc == 32763 { 255 } else { 0 };
             let mut block = [0; 16];
@@ -615,16 +615,16 @@ fn v_simple_mb_c<B: FilterOps>(p: &mut [u8], o: usize, s: usize, e: i32, be: i32
 
 impl Vp8Dsp {
     pub const fn scalar() -> Self {
-        Self::table::<super::Scalar>()
+        Self::table::<super::Scalar, super::Scalar>()
     }
-    const fn table<B: FilterOps>() -> Self {
+    const fn table<B: FilterOps, T: FilterOps>() -> Self {
         Self {
-            luma_dc_wht: wht_c::<B>,
-            luma_dc_wht_dc: wht_dc_c::<B>,
-            idct_add: idct_add_c::<B>,
-            idct_dc_add: idct_dc_add_c::<B>,
-            idct_dc_add4y: idct_dc_add4y_c::<B>,
-            idct_dc_add4uv: idct_dc_add4uv_c::<B>,
+            luma_dc_wht: wht_c::<T>,
+            luma_dc_wht_dc: wht_dc_c::<T>,
+            idct_add: idct_add_c::<T>,
+            idct_dc_add: idct_dc_add_c::<T>,
+            idct_dc_add4y: idct_dc_add4y_c::<T>,
+            idct_dc_add4uv: idct_dc_add4uv_c::<T>,
 
             v_loop_filter16y: v16_c::<B>,
             h_loop_filter16y: h16_c::<B>,
@@ -669,7 +669,7 @@ impl Vp8Dsp {
         }
         #[cfg(feature = "asm")]
         if let Some(table) = crate::with_simd_backend!(crate::cpu::flags(), |S| {
-            let mut table = Self::table::<S>();
+            let mut table = Self::table::<S, <S as crate::simd::Backend>::Block>();
             table.loop_filter16y = Some(crate::simd::vp8::luma::<S>);
             table.loop_filter8uv = Some(crate::simd::vp8::chroma::<S>);
             table

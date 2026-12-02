@@ -20,6 +20,45 @@ fn mul_fix<S: Simd>(v: u32x4<S>, weight: u32, round: u64) -> u32x4<S> {
     ((lo + round) >> 32).narrow((hi + round) >> 32)
 }
 
+// The four channel dot products fit in signed words at WebP image widths.
+#[inline(always)]
+fn expand_words<S: Simd>(s: S, dst: &mut [u32], src: &[u8], p: Import) {
+    use fearless_simd::{i16x8, u8x16};
+    let mut pixels = src[..4 * p.src_width]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| u32::from_ne_bytes(*p));
+    let mut left = pixels.next().expect("nonempty source");
+    let mut right = pixels.next().unwrap_or(left);
+    let pair = |l, r| {
+        let px = u32x4::load_array(s, [l, r, 0, 0])
+            .bitcast::<u8x16<S>>()
+            .widen()
+            .0;
+        let right = px.slide::<4>(px);
+        px.interleave(right).0.bitcast::<i16x8<S>>()
+    };
+    let mut window = pair(left, right);
+    let mut weight = p.x_add as i32;
+    for out in dst[..4 * p.dst_width].as_chunks_mut::<4>().0 {
+        if weight < 0 {
+            left = right;
+            right = pixels.next().expect("rescaler source window");
+            window = pair(left, right);
+            weight += p.x_add as i32;
+        }
+        let weights =
+            u32x4::splat(s, (weight as u32) | ((p.x_add - weight as u32) << 16))
+                .bitcast::<i16x8<S>>();
+        window
+            .pairwise_dot_product(weights)
+            .bitcast::<u32x4<S>>()
+            .store_slice(out);
+        weight -= p.x_sub as i32;
+    }
+}
+
 pub fn import_row_expand<S: Backend>(dst: &mut [u32], src: &[u8], p: Import) {
     if p.num_channels != 4 || p.dst_width == 0 {
         return scalar::import_row_expand(dst, src, p);
@@ -28,6 +67,13 @@ pub fn import_row_expand<S: Backend>(dst: &mut [u32], src: &[u8], p: Import) {
     s.vectorize(
         #[inline(always)]
         move || {
+            if cfg!(target_endian = "little")
+                && !S::BYTE_SHUFFLE
+                && p.x_add <= i16::MAX as u32
+                && p.x_sub <= p.x_add
+            {
+                return expand_words(s, dst, src, p);
+            }
             let mut src = src[..4 * p.src_width]
                 .as_chunks::<4>()
                 .0

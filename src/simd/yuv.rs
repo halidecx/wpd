@@ -1,5 +1,5 @@
 //! Bilinear chroma reconstruction and the VP8 fixed-point RGB matrix.
-use fearless_simd::{i16x8, prelude::*, u16x8, u8x16};
+use fearless_simd::{i16x16, i16x8, prelude::*, u16x16, u16x8, u8x16};
 
 use crate::dsp::yuv::{bpp, UpsampleDst, UpsampleSrc, UPSAMPLE_BLOCK};
 use crate::simd::Backend;
@@ -30,19 +30,9 @@ fn interpolate<S: Simd>(s: S, top: &[u8], bottom: &[u8]) -> [[u16x8<S>; 2]; 2] {
 }
 
 #[inline(always)]
-fn product<S: Simd>(x: u16x8<S>, k: u16) -> u16x8<S> {
+fn product<S: Simd>(x: u16x16<S>, k: u16) -> i16x16<S> {
     let (lo, hi) = (x << 8).widening_mul(k);
-    (lo >> 16).narrow(hi >> 16)
-}
-
-#[inline(always)]
-fn rgb<S: Simd>(y: u16x8<S>, u: u16x8<S>, v: u16x8<S>) -> [u16x8<S>; 3] {
-    let yy: i16x8<S> = product(y, 19077).bitcast();
-    let r: i16x8<S> = (product(v, 26149) - 14234).bitcast();
-    let b: i16x8<S> = (product(u, 33050) - 17685).bitcast();
-    let g: i16x8<S> = (product(u, 6419) + product(v, 13320)).bitcast();
-    [yy + r, yy + 8708 - g, yy.saturating_add(b)]
-        .map(|v| ((v >> 6).max(0).min(255)).bitcast())
+    (lo >> 16).narrow(hi >> 16).bitcast()
 }
 
 #[inline(always)]
@@ -53,9 +43,20 @@ fn pixels<S: Simd, const L: usize>(
     v: [u16x8<S>; 2],
     dst: &mut [u8],
 ) {
-    let [rl, gl, bl] = rgb(samples(s, y), u[0], v[0]);
-    let [rh, gh, bh] = rgb(samples(s, &y[8..]), u[1], v[1]);
-    let (r, g, b) = (rl.narrow(rh), gl.narrow(gh), bl.narrow(bh));
+    let (yl, yh) = u8x16::from_slice(s, &y[..16]).widen();
+    let (yy, u, v) = (
+        product(yl.combine(yh), 19077),
+        u[0].combine(u[1]),
+        v[0].combine(v[1]),
+    );
+    // Bias by 128 in Q6, then saturate to signed bytes and unbias.
+    let convert = |c: i16x16<S>| {
+        let (lo, hi) = (c >> 6).split();
+        lo.saturating_narrow(hi).bitcast::<u8x16<S>>() ^ 128
+    };
+    let r = convert(yy + (product(v, 26149) - 22426));
+    let g = convert(yy + 516 - product(u, 6419) - product(v, 13320));
+    let b = convert(yy + (product(u, 33050) - 25877));
     let a = u8x16::splat(s, 255);
     let lanes = match L {
         0 => [a, r, g, b],
@@ -163,7 +164,19 @@ pub fn horizontal<S: Backend, const N: usize>(
             let (blocks, rest) = dst.as_chunks_mut::<16>();
             for (k, block) in blocks.iter_mut().enumerate() {
                 let row = &src[k * 8..][..8 + N];
-                let mut even = i32x8::splat(s, if N == 4 { -8192 } else { 128 });
+                if N == 4 {
+                    let left = samples(s, &row[1..]).bitcast::<i16x8<S>>();
+                    let center =
+                        samples(s, &row[2..]).bitcast::<i16x8<S>>() * coeffs[1] - 8192;
+                    let right = samples(s, &row[3..]).bitcast::<i16x8<S>>();
+                    let even = center + left * coeffs[2] + right * coeffs[0];
+                    let odd = center + right * coeffs[2] + left * coeffs[0];
+                    let (a, b) = even.interleave(odd);
+                    a.store_slice(&mut block[..8]);
+                    b.store_slice(&mut block[8..]);
+                    continue;
+                }
+                let mut even = i32x8::splat(s, 128);
                 let mut odd = even;
                 let mut prev = wide(samples(s, row).bitcast());
                 for i in 0..N {
@@ -172,10 +185,8 @@ pub fn horizontal<S: Backend, const N: usize>(
                     odd += next * i32::from(coeffs[i]);
                     prev = next;
                 }
-                if N == 10 {
-                    even >>= 8;
-                    odd >>= 8;
-                }
+                even >>= 8;
+                odd >>= 8;
                 let (el, eh) = even.split();
                 let (ol, oh) = odd.split();
                 let (a, b) = el.narrow(eh).interleave(ol.narrow(oh));
