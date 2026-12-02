@@ -7,7 +7,10 @@ use crate::simd::Backend;
 #[inline(always)]
 fn samples<S: Simd>(s: S, row: &[u8]) -> u16x8<S> {
     let bytes: &[u8; 8] = row.first_chunk().expect("eight chroma samples");
-    u16x8::load_array(s, bytes.map(u16::from))
+    fearless_simd::u64x2::load_array(s, [u64::from_ne_bytes(*bytes), 0])
+        .bitcast::<u8x16<S>>()
+        .widen()
+        .0
 }
 
 #[inline(always)]
@@ -91,6 +94,47 @@ pub fn upsample<S: Backend, const L: usize>(
                 {
                     pixels::<S, L>(s, &y[x..], bu, bv, &mut out[x * bpp(L)..]);
                 }
+            }
+        },
+    );
+}
+
+pub fn point<S: Backend, const L: usize, const SUB: usize>(
+    dst: &mut [u8],
+    y: &[u8],
+    u: &[u8],
+    v: &[u8],
+) {
+    use crate::dsp::yuv::{yuv420_row, yuv444_row};
+    let s = S::detected();
+    s.vectorize(
+        #[inline(always)]
+        || {
+            let n = (dst.len() / bpp(L)).min(y.len()) / 16 * 16;
+            for x in (0..n).step_by(16) {
+                let chroma = |plane: &[u8]| {
+                    if SUB == 2 {
+                        let a = samples(s, &plane[x / 2..]);
+                        let (lo, hi) = a.interleave(a);
+                        [lo, hi]
+                    } else {
+                        let (lo, hi) = u8x16::from_slice(s, &plane[x..x + 16]).widen();
+                        [lo, hi]
+                    }
+                };
+                pixels::<S, L>(
+                    s,
+                    &y[x..],
+                    chroma(u),
+                    chroma(v),
+                    &mut dst[x * bpp(L)..],
+                );
+            }
+            let dst = &mut dst[n * bpp(L)..];
+            if SUB == 2 {
+                yuv420_row::<L>(dst, &y[n..], &u[n / 2..], &v[n / 2..]);
+            } else {
+                yuv444_row::<L>(dst, &y[n..], &u[n..], &v[n..]);
             }
         },
     );

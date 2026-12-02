@@ -168,8 +168,19 @@ wpd::composed_mb!(chroma h_loop_filter8uv_mb_c<B:FilterOps>, horiz,
     h_loop_filter8uv_c::<B>, h_loop_filter8uv_inner_c::<B>);
 wpd::composed_mb!(chroma v_loop_filter8uv_mb_c<B:FilterOps>, vert,
     v_loop_filter8uv_c::<B>, v_loop_filter8uv_inner_c::<B>);
-wpd::composed_mb!(simple h_loop_filter_simple_mb_c<B:FilterOps>, horiz, h_loop_filter_simple_c::<B>);
-wpd::composed_mb!(simple v_loop_filter_simple_mb_c<B:FilterOps>, vert, v_loop_filter_simple_c::<B>);
+unsafe extern "C" fn simple_four<B: FilterOps, const V: bool>(
+    dst: *mut u8,
+    stride: isize,
+    e: c_int,
+    be: c_int,
+) {
+    let stride = stride as usize;
+    let back = if V { 2 * stride } else { 2 };
+    // SAFETY: the caller supplies the 16x16 footprint from the first outer
+    // edge's p1 through the last inner edge's q1, at the given stride.
+    let buf = unsafe { slice::from_raw_parts_mut(dst.sub(back), 15 * stride + 16) };
+    B::simple_four::<V>(buf, stride, e, be);
+}
 
 /* The spec's order: the left edge, the inner columns, the top edge, the inner
  * rows. */
@@ -300,32 +311,21 @@ unsafe extern "C" fn idct_dc_add_c<B: FilterOps>(
     }
 }
 
-unsafe extern "C" fn idct_dc_add4y_c<B: FilterOps>(
+unsafe extern "C" fn idct_dc_four<B: FilterOps, const UV: bool>(
     dst: *mut u8,
     block: *mut [i16; 16],
     stride: isize,
 ) {
-    for i in 0..4 {
-        // SAFETY: the caller (checkasm) passes `dst` valid for 4 rows of 16
-        // bytes at `stride` and `block` for 4 coefficient blocks, so subblock
-        // `i` meets `idct_dc_add_c`'s contract.
-        unsafe { idct_dc_add_c::<B>(dst.add(4 * i), block.add(i).cast(), stride) }
-    }
-}
-
-unsafe extern "C" fn idct_dc_add4uv_c<B: FilterOps>(
-    dst: *mut u8,
-    block: *mut [i16; 16],
-    stride: isize,
-) {
-    for i in 0..4 {
-        // SAFETY: the caller (checkasm) passes `dst` valid for 8 rows of 8
-        // bytes at `stride` and `block` for 4 coefficient blocks, so the 2x2
-        // subblock `i` meets `idct_dc_add_c`'s contract.
-        unsafe {
-            let dst = dst.offset(4 * stride * (i as isize / 2)).add(4 * (i % 2));
-            idct_dc_add_c::<B>(dst, block.add(i).cast(), stride);
-        }
+    let s = stride as usize;
+    let len = if UV { 7 * s + 8 } else { 3 * s + 16 };
+    // SAFETY: the caller supplies four coefficient blocks disjoint from the
+    // writable 8x8 chroma or 16x4 luma footprint.
+    unsafe {
+        B::dc_four::<UV>(
+            slice::from_raw_parts_mut(dst, len),
+            s,
+            &mut *block.cast::<[[i16; 16]; 4]>(),
+        );
     }
 }
 
@@ -412,8 +412,8 @@ pub unsafe extern "C" fn ff_vp8dsp_init(c: *mut VP8DSPContext) {
             vp8_luma_dc_wht_dc: luma_dc_wht_dc_c::<B>,
             vp8_idct_add: idct_add_c::<B>,
             vp8_idct_dc_add: idct_dc_add_c::<B>,
-            vp8_idct_dc_add4y: idct_dc_add4y_c::<B>,
-            vp8_idct_dc_add4uv: idct_dc_add4uv_c::<B>,
+            vp8_idct_dc_add4y: idct_dc_four::<B, false>,
+            vp8_idct_dc_add4uv: idct_dc_four::<B, true>,
 
             vp8_v_loop_filter16y: v_loop_filter16y_c::<B>,
             vp8_h_loop_filter16y: h_loop_filter16y_c::<B>,
@@ -433,8 +433,8 @@ pub unsafe extern "C" fn ff_vp8dsp_init(c: *mut VP8DSPContext) {
             vp8_v_loop_filter_simple: v_loop_filter_simple_c::<B>,
             vp8_h_loop_filter_simple: h_loop_filter_simple_c::<B>,
 
-            vp8_h_loop_filter_simple_mb: h_loop_filter_simple_mb_c::<B>,
-            vp8_v_loop_filter_simple_mb: v_loop_filter_simple_mb_c::<B>,
+            vp8_h_loop_filter_simple_mb: simple_four::<B, false>,
+            vp8_v_loop_filter_simple_mb: simple_four::<B, true>,
 
             vp8_loop_filter16y: loop_filter16y_c::<B>,
             vp8_loop_filter8uv: loop_filter8uv_c::<B>,

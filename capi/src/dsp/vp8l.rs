@@ -275,7 +275,23 @@ green_tramp!(pred_green_7_c, pred_green_7, true);
 green_tramp!(pred_green_8_c, pred_green_8, true);
 green_tramp!(pred_green_9_c, pred_green_9, true);
 green_tramp!(pred_green_10_c, pred_green_10, true);
-green_tramp!(pred_green_11_c, pred_green_11, true);
+unsafe extern "C" fn pred_green_11_c<B: LosslessOps>(
+    res: *const u32,
+    upper: *const u8,
+    n: c_int,
+    out: *mut u8,
+) {
+    let Some(n) = count(n) else { return };
+    // SAFETY: the caller supplies disjoint rows and a readable preceding
+    // neighbor for both the upper and output rows.
+    unsafe {
+        B::green_select(
+            slice::from_raw_parts_mut(out.sub(1), n + 1),
+            slice::from_raw_parts(upper.sub(1), n + 1),
+            slice::from_raw_parts(res, n),
+        );
+    }
+}
 green_tramp!(pred_green_12_c, pred_green_12, true);
 green_tramp!(pred_green_13_c, pred_green_13, true);
 

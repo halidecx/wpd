@@ -280,8 +280,8 @@ macro_rules! inplace_tramp {
 }
 
 macro_rules! yuv_row_tramp {
-    ($name:ident, $kernel:ident, $layout:expr, $chroma:literal) => {
-        unsafe extern "C" fn $name<B: Platform>(
+    ($name:ident, $layout:expr, $chroma:literal) => {
+        unsafe extern "C" fn $name<B: k::YuvOps>(
             dst: *mut u8,
             y: *const u8,
             u: *const u8,
@@ -297,32 +297,27 @@ macro_rules! yuv_row_tramp {
             // `u` and `v` for `ceil(n / $chroma)` each, and `dst` writable for
             // `n` pixels of the layout, overlapping none of them.
             unsafe {
-                B::run(
-                    #[inline(always)]
-                    || {
-                        k::$kernel::<$layout>(
-                            slice::from_raw_parts_mut(dst, bpp($layout) * n),
-                            slice::from_raw_parts(y, n),
-                            slice::from_raw_parts(u, samples),
-                            slice::from_raw_parts(v, samples),
-                        )
-                    },
+                B::point::<$layout, $chroma>(
+                    slice::from_raw_parts_mut(dst, bpp($layout) * n),
+                    slice::from_raw_parts(y, n),
+                    slice::from_raw_parts(u, samples),
+                    slice::from_raw_parts(v, samples),
                 )
             }
         }
     };
 }
 
-yuv_row_tramp!(yuv444_row_argb_c, yuv444_row, LAYOUT_ARGB, 1);
-yuv_row_tramp!(yuv444_row_rgba_c, yuv444_row, LAYOUT_RGBA, 1);
-yuv_row_tramp!(yuv444_row_bgra_c, yuv444_row, LAYOUT_BGRA, 1);
-yuv_row_tramp!(yuv444_row_rgb_c, yuv444_row, LAYOUT_RGB, 1);
-yuv_row_tramp!(yuv444_row_bgr_c, yuv444_row, LAYOUT_BGR, 1);
-yuv_row_tramp!(yuv420_row_argb_c, yuv420_row, LAYOUT_ARGB, 2);
-yuv_row_tramp!(yuv420_row_rgba_c, yuv420_row, LAYOUT_RGBA, 2);
-yuv_row_tramp!(yuv420_row_bgra_c, yuv420_row, LAYOUT_BGRA, 2);
-yuv_row_tramp!(yuv420_row_rgb_c, yuv420_row, LAYOUT_RGB, 2);
-yuv_row_tramp!(yuv420_row_bgr_c, yuv420_row, LAYOUT_BGR, 2);
+yuv_row_tramp!(yuv444_row_argb_c, LAYOUT_ARGB, 1);
+yuv_row_tramp!(yuv444_row_rgba_c, LAYOUT_RGBA, 1);
+yuv_row_tramp!(yuv444_row_bgra_c, LAYOUT_BGRA, 1);
+yuv_row_tramp!(yuv444_row_rgb_c, LAYOUT_RGB, 1);
+yuv_row_tramp!(yuv444_row_bgr_c, LAYOUT_BGR, 1);
+yuv_row_tramp!(yuv420_row_argb_c, LAYOUT_ARGB, 2);
+yuv_row_tramp!(yuv420_row_rgba_c, LAYOUT_RGBA, 2);
+yuv_row_tramp!(yuv420_row_bgra_c, LAYOUT_BGRA, 2);
+yuv_row_tramp!(yuv420_row_rgb_c, LAYOUT_RGB, 2);
+yuv_row_tramp!(yuv420_row_bgr_c, LAYOUT_BGR, 2);
 
 row_tramp!(dispatch_alpha_first_c, dispatch_alpha_first, 4, 1);
 row_tramp!(dispatch_alpha_last_c, dispatch_alpha_last, 4, 1);

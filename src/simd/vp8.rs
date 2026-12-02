@@ -77,15 +77,120 @@ fn filter<
 }
 
 #[inline(always)]
+fn simple_edge<S: Simd, const V: bool>(s: S, buf: &mut [u8], stride: usize, edge: i32) {
+    // Outside the byte threshold range, preserve the full-width comparison.
+    if !(0..255).contains(&edge) || stride < if V { 16 } else { 4 } {
+        return filter::<S, 16, V, false, true>(s, buf, stride, edge, 0, 0);
+    }
+    let [p1, p0, q0, q1] = if V {
+        [0, 1, 2, 3].map(|k| u8x16::from_slice(s, &buf[k * stride..][..16]))
+    } else {
+        let mut pixels = [0; 64];
+        for (k, d) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            d.copy_from_slice(&buf[k * stride..][..4]);
+        }
+        u8x16::load_four_interleaved(s, &pixels)
+    };
+    let Some((p, q)) = simple_pixels(s, [p1, p0, q0, q1], u8x16::splat(s, edge as u8))
+    else {
+        return;
+    };
+    if V {
+        p.store_slice(&mut buf[stride..][..16]);
+        q.store_slice(&mut buf[2 * stride..][..16]);
+    } else {
+        let (lo, hi) = p.interleave(q);
+        for (half, v) in [lo, hi].into_iter().enumerate() {
+            for (k, px) in v.to_array().as_chunks::<2>().0.iter().enumerate() {
+                buf[(half * 8 + k) * stride + 1..][..2].copy_from_slice(px);
+            }
+        }
+    }
+}
+
+#[inline(always)]
+fn simple_pixels<S: Simd>(
+    s: S,
+    [p1, p0, q0, q1]: [u8x16<S>; 4],
+    edge: u8x16<S>,
+) -> Option<(u8x16<S>, u8x16<S>)> {
+    use fearless_simd::i8x16;
+    let d = p0.max(q0) - p0.min(q0);
+    let side = p1.max(q1) - p1.min(q1);
+    let enabled = d.saturating_add(d).saturating_add(side >> 1).simd_le(edge);
+    let signed = |v: u8x16<S>| (v ^ 128).bitcast::<i8x16<S>>();
+    let diff = signed(q0).saturating_sub(signed(p0));
+    let delta = signed(p1)
+        .saturating_sub(signed(q1))
+        .saturating_add(diff)
+        .saturating_add(diff)
+        .saturating_add(diff);
+    let delta = enabled
+        .select(delta.bitcast::<u8x16<S>>(), u8x16::splat(s, 0))
+        .bitcast::<i8x16<S>>();
+    if delta.simd_eq(0).all_true() {
+        return None;
+    }
+    let p = signed(p0)
+        .saturating_add(delta.saturating_add(3) >> 3)
+        .bitcast::<u8x16<S>>()
+        ^ 128;
+    let q = signed(q0)
+        .saturating_sub(delta.saturating_add(4) >> 3)
+        .bitcast::<u8x16<S>>()
+        ^ 128;
+    Some((p, q))
+}
+
+#[inline(always)]
+fn simple_tile<S: Simd, const V: bool>(
+    s: S,
+    buf: &mut [u8],
+    stride: usize,
+    e: i32,
+    be: i32,
+) {
+    if V || stride < 16 || !(0..255).contains(&e) || !(0..255).contains(&be) {
+        let step = if V { 4 * stride } else { 4 };
+        for (n, t) in [e, be, be, be].into_iter().enumerate() {
+            simple_edge::<S, V>(s, &mut buf[n * step..], stride, t);
+        }
+        return;
+    }
+    let limits = u8x16::load_array(
+        s,
+        core::array::from_fn(|k| if k % 4 == 0 { e as u8 } else { be as u8 }),
+    );
+    for y in (0..16).step_by(4) {
+        let mut block = [0; 64];
+        for (j, row) in block.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+            row.copy_from_slice(&buf[(y + j) * stride..][..16]);
+        }
+        let pixels = u8x16::load_four_interleaved(s, &block);
+        if let Some((p, q)) = simple_pixels(s, pixels, limits) {
+            u8x16::store_four_interleaved([pixels[0], p, q, pixels[3]], &mut block);
+            for (j, row) in block.as_chunks::<16>().0.iter().enumerate() {
+                buf[(y + j) * stride..][..16].copy_from_slice(row);
+            }
+        }
+    }
+}
+
+#[inline(always)]
 fn load_row<S: Simd>(s: S, buf: &[u8], width: usize) -> i16x8<S> {
     let mut bytes = [0; 8];
     bytes[..width].copy_from_slice(&buf[..width]);
-    i16x8::load_array(s, bytes.map(i16::from))
+    fearless_simd::u64x2::load_array(s, [u64::from_ne_bytes(bytes), 0])
+        .bitcast::<u8x16<S>>()
+        .widen()
+        .0
+        .bitcast()
 }
 
 #[inline(always)]
 fn store_row<S: Simd>(buf: &mut [u8], width: usize, row: i16x8<S>) {
-    let bytes = row.max(0).min(255).to_array().map(|x| x as u8);
+    let words = row.max(0).min(255).bitcast::<fearless_simd::u16x8<S>>();
+    let bytes = words.narrow(words).to_array();
     buf[..width].copy_from_slice(&bytes[..width]);
 }
 
@@ -428,6 +533,59 @@ fn transform<S: Simd, const WHT: bool>(s: S, input: &[i16; 16]) -> [[i16; 8]; 4]
     transpose(s, out).map(|x| x.to_array())
 }
 impl<S: Backend> FilterOps for S {
+    fn dc_four<const UV: bool>(
+        dst: &mut [u8],
+        stride: usize,
+        block: &mut [[i16; 16]; 4],
+    ) {
+        if stride < if UV { 8 } else { 16 } {
+            return crate::dsp::Scalar::dc_four::<UV>(dst, stride, block);
+        }
+        let s = S::detected();
+        s.vectorize(
+            #[inline(always)]
+            || {
+                let mut up = [0; 4];
+                let mut down = [0; 4];
+                for k in 0..4 {
+                    let d = (i32::from(block[k][0]) + 4) >> 3;
+                    up[k] = u32::from_ne_bytes([d.clamp(0, 255) as u8; 4]);
+                    down[k] = u32::from_ne_bytes([(-d).clamp(0, 255) as u8; 4]);
+                    block[k][0] = 0;
+                }
+                let up = fearless_simd::u32x4::load_array(s, up).bitcast::<u8x16<S>>();
+                let down =
+                    fearless_simd::u32x4::load_array(s, down).bitcast::<u8x16<S>>();
+                for y in 0..4 {
+                    let start = y * stride;
+                    if UV {
+                        let bottom = start + 4 * stride;
+                        let a = u64::from_ne_bytes(
+                            *dst[start..].first_chunk().expect("eight chroma pixels"),
+                        );
+                        let b = u64::from_ne_bytes(
+                            *dst[bottom..].first_chunk().expect("eight chroma pixels"),
+                        );
+                        let row = fearless_simd::u64x2::load_array(s, [a, b])
+                            .bitcast::<u8x16<S>>();
+                        let [a, b] = row
+                            .saturating_add(up)
+                            .saturating_sub(down)
+                            .bitcast::<fearless_simd::u64x2<S>>()
+                            .to_array();
+                        dst[start..][..8].copy_from_slice(&a.to_ne_bytes());
+                        dst[bottom..][..8].copy_from_slice(&b.to_ne_bytes());
+                    } else {
+                        let row = &mut dst[start..][..16];
+                        u8x16::from_slice(s, row)
+                            .saturating_add(up)
+                            .saturating_sub(down)
+                            .store_slice(row);
+                    }
+                }
+            },
+        );
+    }
     fn transform(dst: &mut [u8], stride: usize, block: &mut [i16; 16]) {
         let s = S::detected();
         s.vectorize(
@@ -469,11 +627,18 @@ impl<S: Backend> FilterOps for S {
             || filter::<S, N, V, INNER, false>(s, buf, stride, e, i, hev),
         )
     }
+    fn simple_four<const V: bool>(buf: &mut [u8], stride: usize, e: i32, be: i32) {
+        let s = S::detected();
+        s.vectorize(
+            #[inline(always)]
+            || simple_tile::<S, V>(s, buf, stride, e, be),
+        );
+    }
     fn simple<const V: bool>(buf: &mut [u8], stride: usize, e: i32) {
         let s = S::detected();
         s.vectorize(
             #[inline(always)]
-            || filter::<S, 16, V, false, true>(s, buf, stride, e, 0, 0),
+            || simple_edge::<S, V>(s, buf, stride, e),
         )
     }
 }
