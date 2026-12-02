@@ -6,6 +6,7 @@ permissions:
   contents: read
 jobs:
   compare:
+    if: "!contains(github.event.head_commit.message, '[arm32 probe]')"
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
@@ -22,6 +23,46 @@ jobs:
           cargo +stable build -p wpd-tool --release --locked
       - name: Compare output and median paired timings
         run: |
+          git clone -q https://github.com/halidecx/wpd-test-data wpd-test-data
+          git -C wpd-test-data checkout -q 54b2d0e2876c4ca223e29a47c1871bad1ac6ad56
+          python3 .github/workflows/pr43_measure.py
+
+  arm32:
+    if: "contains(github.event.head_commit.message, '[arm32 probe]')"
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check native AArch32 execution on the hosted Arm CPU
+        id: probe
+        shell: bash
+        run: |
+          uname -a
+          lscpu
+          rustup update stable --no-self-update
+          rustup target add --toolchain stable armv7-unknown-linux-musleabihf
+          printf 'fn main() { println!("AArch32 process started"); }' > /tmp/pr43-probe.rs
+          rustc +stable --target armv7-unknown-linux-musleabihf -C linker=rust-lld /tmp/pr43-probe.rs -o /tmp/pr43-probe
+          file /tmp/pr43-probe
+          if grep -sEi 'interpreter.*(qemu|FEX|box)' /proc/sys/fs/binfmt_misc/*; then
+            echo 'This runner registers a userspace emulator. Native Arm32 timing is unavailable.'
+          elif /tmp/pr43-probe; then
+            echo 'native=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'The runner cannot execute the static Armv7 binary.'
+          fi
+      - name: Measure the public corpus on native Arm32
+        if: steps.probe.outputs.native == 'true'
+        env:
+          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER: rust-lld
+        run: |
+          git worktree add --detach ../assembly 6fa9de2
+          for tree in . ../assembly; do
+            (cd "$tree" && cargo +stable build --release --locked -p wpd-tool --target armv7-unknown-linux-musleabihf &&
+             mkdir -p target/release && cp target/armv7-unknown-linux-musleabihf/release/wpd target/release/wpd)
+          done
           git clone -q https://github.com/halidecx/wpd-test-data wpd-test-data
           git -C wpd-test-data checkout -q 54b2d0e2876c4ca223e29a47c1871bad1ac6ad56
           python3 .github/workflows/pr43_measure.py
