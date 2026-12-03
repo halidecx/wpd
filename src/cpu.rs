@@ -215,10 +215,11 @@ pub fn flags() -> CpuFlags {
     }
 }
 
+/// Compile the row workers with the same ISA as their selected DSP kernels.
 /// The range and prefix decoders use variable shifts on nearly every symbol.
 /// The crate's AVX2 level also guarantees BMI2 and LZCNT on x86-64.
 #[inline(always)]
-pub(crate) fn entropy_kernel<R>(f: impl FnOnce() -> R) -> R {
+pub(crate) fn decoder_kernel<R>(f: impl FnOnce() -> R) -> R {
     #[cfg(all(feature = "asm", target_arch = "x86_64"))]
     if flags().contains(CpuFlags::AVX2) {
         use fearless_simd::Simd;

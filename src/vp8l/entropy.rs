@@ -369,7 +369,7 @@ fn resolve<'a>(
 }
 
 pub fn decode_pixels(args: Args<'_, '_>) -> Result<Status> {
-    crate::cpu::entropy_kernel(
+    crate::cpu::decoder_kernel(
         #[inline(always)]
         || {
             // Most images have no fused tables, and their bulk loop does not look

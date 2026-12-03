@@ -745,6 +745,11 @@ pub fn argb_to_yuva(
     let chroma = width.div_ceil(2);
     let stride = argb.stride();
     let mut row = row_start;
+    // A repeated band in a lossless image can reuse all four converted planes.
+    // Keep an early row for each sampled pixel hash, then follow the distance
+    // of the last match. The hash only proposes a row; compare both full rows.
+    let mut anchors = [-1; 64];
+    let mut distance = 2;
 
     while row < row_end {
         let pair = row + 1 < row_end;
@@ -752,6 +757,40 @@ pub fn argb_to_yuva(
         let src = argb.row(row, 0, span);
         let [y, u, v, a] = dst;
 
+        if pair && width >= 64 && row_end - row_start >= 8 {
+            let sample = u32::from_ne_bytes(src.as_chunks::<4>().0[0]);
+            let anchor =
+                &mut anchors[(sample.wrapping_mul(0x9e37_79b9) >> 26) as usize];
+            let known = *anchor;
+            if known < 0 {
+                *anchor = row;
+            }
+            let matches = |&prior: &i32| {
+                if prior < row_start {
+                    return false;
+                }
+                let other = argb.row(prior, 0, span);
+                src[..4 * width] == other[..4 * width]
+                    && src[stride..] == other[stride..]
+            };
+            if let Some(prior) = [row - distance, known].into_iter().find(matches) {
+                let copy = |plane: &mut PlaneMut<'_>, from, to, len| {
+                    let (source, dest) = plane.row_pair_mut(from, to, 0, len);
+                    dest.copy_from_slice(source);
+                };
+                for dy in 0..2 {
+                    copy(y, prior + dy, row + dy, width);
+                    if want_alpha {
+                        copy(a, prior + dy, row + dy, width);
+                    }
+                }
+                copy(u, prior >> 1, row >> 1, chroma);
+                copy(v, prior >> 1, row >> 1, chroma);
+                distance = row - prior;
+                row += 2;
+                continue;
+            }
+        }
         (dsp.argb_to_y)(y.row_mut(row, 0, width), &src[..4 * width]);
         if want_alpha {
             extract_alpha(a.row_mut(row, 0, width), &src[..4 * width]);
@@ -798,6 +837,57 @@ mod tests {
     use super::*;
     use crate::image::Format;
     use crate::picture::Buffer;
+
+    #[test]
+    fn repeated_planar_bands_match_individual_row_pairs() {
+        let (width, height) = (65usize, 23i32);
+        let stride = width * 4 + 9;
+        let mut pixels = vec![0u8; height as usize * stride];
+        for (y, row) in pixels.chunks_exact_mut(stride).enumerate() {
+            for (x, value) in row[..4 * width].iter_mut().enumerate() {
+                *value = (x * 17 + (y % 6) * 31) as u8;
+            }
+            row[4 * width..].fill(y as u8);
+        }
+        // One band shares its lead pixel and top row with the cached band.
+        pixels[15 * stride + 4 * width - 1] ^= 255;
+        let src = PlaneRef::borrowed(&pixels, stride);
+        let dsp = YuvDsp::new();
+        for alpha in [true, false] {
+            let mut full = Buffer::default();
+            let mut pairs = Buffer::default();
+            for buf in [&mut full, &mut pairs] {
+                buf.alloc_planar(width as i32, height, true).unwrap();
+            }
+            argb_to_yuva(
+                &dsp,
+                full.frame_mut().planes_mut(),
+                &src,
+                alpha,
+                width,
+                2,
+                height,
+            );
+            for row in (2..height).step_by(2) {
+                argb_to_yuva(
+                    &dsp,
+                    pairs.frame_mut().planes_mut(),
+                    &src,
+                    alpha,
+                    width,
+                    row,
+                    (row + 2).min(height),
+                );
+            }
+            for p in 0..4 {
+                let actual = full.frame();
+                let expected = pairs.frame();
+                for y in 0..actual.rows(p) {
+                    assert_eq!(actual.row(p, y), expected.row(p, y));
+                }
+            }
+        }
+    }
 
     #[test]
     fn filtered_chroma_handles_edges_layouts_and_disjoint_bands() {

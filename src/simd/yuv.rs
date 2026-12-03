@@ -168,6 +168,45 @@ pub fn premultiply_packed<S: Backend, const FIRST: bool>(row: &mut [u8]) {
     );
 }
 
+pub fn pack_565<S: Backend, const SWAP: bool>(dst: &mut [u8], src: &[u8]) {
+    use fearless_simd::{u32x8, u8x32};
+    let s = S::detected();
+    s.vectorize(
+        #[inline(always)]
+        || {
+            let blocks = (dst.len() / 2).min(src.len() / 4) / 16;
+            let (pixels, tail) = src.split_at(blocks * 64);
+            let (out, rest) = dst.split_at_mut(blocks * 32);
+            for (out, pixels) in out
+                .as_chunks_mut::<32>()
+                .0
+                .iter_mut()
+                .zip(pixels.as_chunks::<64>().0)
+            {
+                let halves: &[[u8; 32]; 2] = zerocopy::transmute_ref!(pixels);
+                let [lo, hi] = halves.map(|p| {
+                    let v = u8x32::load_array(s, p).bitcast::<u32x8<S>>();
+                    if cfg!(target_endian = "little") {
+                        (v & 0xf800) | ((v >> 13) & 0x07e0) | (v >> 27)
+                    } else {
+                        ((v >> 8) & 0xf800) | ((v >> 5) & 0x07e0) | ((v >> 3) & 31)
+                    }
+                });
+                let words = lo.relaxed_narrow(hi);
+                let words = if SWAP != cfg!(target_endian = "little") {
+                    (words << 8) | (words >> 8)
+                } else {
+                    words
+                };
+                words.bitcast::<u8x32<S>>().store_slice(out);
+            }
+            <crate::dsp::Scalar as crate::dsp::yuv::YuvOps>::pack_565::<SWAP>(
+                rest, tail,
+            );
+        },
+    );
+}
+
 pub fn pack_4444<S: Backend, const SWAP: bool>(dst: &mut [u8], src: &[u8]) {
     use fearless_simd::{u32x8, u8x32};
     let s = S::detected();

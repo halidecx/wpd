@@ -229,8 +229,21 @@ struct MbRow {
     mbs: Vec<Macroblock>,
 }
 
-/// Rows a parser may run ahead of reconstruction by. Eight did no better.
-const RELAY_ROWS: usize = 4;
+impl MbRow {
+    fn resize(&mut self, width: usize) -> Result<()> {
+        if self.mbs.len() != width {
+            self.mbs
+                .try_reserve_exact(width.saturating_sub(self.mbs.len()))
+                .map_err(|_| Error::NoMemory)?;
+            self.mbs.resize_with(width, Macroblock::default);
+        }
+        Ok(())
+    }
+}
+
+/// Six rows let the parser run ahead during uneven coefficient and filter work.
+/// The macroblock storage for each one is allocated when it first reaches the parser.
+const RELAY_ROWS: usize = 6;
 
 /// On two threads the coefficients get one to themselves, the modes and
 /// reconstruction sharing the other, when they carry at least this many
@@ -1449,6 +1462,7 @@ impl Recon {
         }
     }
 
+    #[inline(always)]
     fn reconstruct_row(&mut self, planes: &mut Planes<'_>, row: &mut MbRow) {
         let mb_y = row.mb_y;
         let mut off = self.row_offsets(mb_y);
@@ -1648,7 +1662,7 @@ impl Decoder {
         }
 
         let mut data = std::mem::take(&mut self.picture.data);
-        let ret = crate::cpu::entropy_kernel(
+        let ret = crate::cpu::decoder_kernel(
             #[inline(always)]
             || self.decode_rows_planes(&mut data, chunk, resumable, threads),
         );
@@ -1781,10 +1795,7 @@ impl Decoder {
         chunk: &[u8],
     ) -> Result<Status> {
         let mut row = MbRow::default();
-        row.mbs
-            .try_reserve_exact(self.mb_width)
-            .map_err(|_| Error::NoMemory)?;
-        row.mbs.resize_with(self.mb_width, Macroblock::default);
+        row.resize(self.mb_width)?;
 
         for mb_y in 0..self.mb_height {
             let part = mb_y & (self.num_coeff_partitions - 1);
@@ -1827,10 +1838,6 @@ impl Decoder {
 
         rows.resize_with(RELAY_ROWS, MbRow::default);
         for row in &mut rows {
-            row.mbs
-                .try_reserve(self.mb_width.saturating_sub(row.mbs.len()))
-                .map_err(|_| Error::NoMemory)?;
-            row.mbs.resize_with(self.mb_width, Macroblock::default);
             row.pending = false;
         }
 
@@ -1838,17 +1845,20 @@ impl Decoder {
         let mut coeffs = std::mem::take(&mut self.coeffs);
         let parts = self.num_coeff_partitions;
         let mut parse = |row: &mut MbRow| {
-            crate::cpu::entropy_kernel(
+            crate::cpu::decoder_kernel(
                 #[inline(always)]
                 || coeffs.parse_row(chunk, row.mb_y & (parts - 1), row),
             )
         };
-        let (ret, rows) = if threads >= 3 {
-            let mut reconstruct = |row: &mut MbRow| {
-                recon.reconstruct_row(planes, row);
-                true
-            };
+        let mut reconstruct = |row: &mut MbRow| {
+            crate::cpu::decoder_kernel(
+                #[inline(always)]
+                || recon.reconstruct_row(planes, row),
+            );
+            true
+        };
 
+        let (ret, rows) = if threads >= 3 {
             crate::task::relay(
                 threads,
                 rows,
@@ -1867,17 +1877,12 @@ impl Decoder {
                 &mut [&mut parse],
             )
         } else {
-            let mut reconstruct = |row: &mut MbRow| {
-                recon.reconstruct_row(planes, row);
-                true
-            };
-
             self.coeffs = coeffs;
             let relayed = crate::task::relay(
                 threads,
                 rows,
                 |relay| {
-                    crate::cpu::entropy_kernel(
+                    crate::cpu::decoder_kernel(
                         #[inline(always)]
                         || self.parse_rows(chunk, relay),
                     )
@@ -1927,6 +1932,7 @@ impl Decoder {
                 return Err(Error::InvalidData);
             };
 
+            row.resize(self.mb_width)?;
             self.start_row();
             for (mb_x, mb) in row.mbs.iter_mut().enumerate() {
                 self.parse_mb(chunk, part, mb, mb_x);
@@ -1965,6 +1971,7 @@ impl Decoder {
                 break;
             };
 
+            row.resize(self.mb_width)?;
             done(&mut row);
             self.read_row_modes(chunk, mb_y, &mut row);
             let dry = row.modes_dry;
