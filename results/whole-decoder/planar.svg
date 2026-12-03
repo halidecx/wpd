@@ -1,0 +1,163 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="756pt" height="262.8pt" viewBox="0 0 756 262.8" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:date>2026-12-03T05:02:09.579798</dc:date>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.11.2, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 262.8 
+L 756 262.8 
+L 756 0 
+L 0 0 
+z
+" style="fill: #ffffff"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 226.8 197.1 
+L 710.64 197.1 
+L 710.64 89.352 
+L 226.8 89.352 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="matplotlib.axis_1">
+    <g id="xtick_1">
+     <g id="line2d_1">
+      <path d="M 319.450213 197.1 
+L 319.450213 89.352 
+" clip-path="url(#pbf4c273c4d)" style="fill: none; stroke: #b0b0b0; stroke-opacity: 0.15; stroke-width: 0.8; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_2"/>
+     <g id="text_1">
+      <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #15314a" x="319.450213" y="209.697656" transform="rotate(-0 319.450213 209.697656)">-30%</text>
+     </g>
+    </g>
+    <g id="xtick_2">
+     <g id="line2d_3">
+      <path d="M 422.394894 197.1 
+L 422.394894 89.352 
+" clip-path="url(#pbf4c273c4d)" style="fill: none; stroke: #b0b0b0; stroke-opacity: 0.15; stroke-width: 0.8; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_4"/>
+     <g id="text_2">
+      <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #15314a" x="422.394894" y="209.697656" transform="rotate(-0 422.394894 209.697656)">-20%</text>
+     </g>
+    </g>
+    <g id="xtick_3">
+     <g id="line2d_5">
+      <path d="M 525.339574 197.1 
+L 525.339574 89.352 
+" clip-path="url(#pbf4c273c4d)" style="fill: none; stroke: #b0b0b0; stroke-opacity: 0.15; stroke-width: 0.8; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_6"/>
+     <g id="text_3">
+      <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #15314a" x="525.339574" y="209.697656" transform="rotate(-0 525.339574 209.697656)">-10%</text>
+     </g>
+    </g>
+    <g id="xtick_4">
+     <g id="line2d_7">
+      <path d="M 628.284255 197.1 
+L 628.284255 89.352 
+" clip-path="url(#pbf4c273c4d)" style="fill: none; stroke: #b0b0b0; stroke-opacity: 0.15; stroke-width: 0.8; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_8"/>
+     <g id="text_4">
+      <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #15314a" x="628.284255" y="209.697656" transform="rotate(-0 628.284255 209.697656)">0%</text>
+     </g>
+    </g>
+    <g id="text_5">
+     <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: middle" x="468.72" y="223.698438" transform="rotate(-0 468.72 223.698438)">Paired change in elapsed time</text>
+    </g>
+   </g>
+   <g id="matplotlib.axis_2">
+    <g id="ytick_1">
+     <g id="line2d_9"/>
+     <g id="text_6">
+      <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: end; fill: #15314a" x="221.8" y="106.880658" transform="rotate(-0 221.8 106.880658)">gradient.webp · YUVA420</text>
+     </g>
+    </g>
+    <g id="ytick_2">
+     <g id="line2d_10"/>
+     <g id="text_7">
+      <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: end; fill: #15314a" x="221.8" y="147.025219" transform="rotate(-0 221.8 147.025219)">gradient.webp · 512 × 384 RGBA</text>
+     </g>
+    </g>
+    <g id="ytick_3">
+     <g id="line2d_11"/>
+     <g id="text_8">
+      <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: end; fill: #15314a" x="221.8" y="187.169779" transform="rotate(-0 221.8 187.169779)">lossless.webp · YUV420</text>
+     </g>
+    </g>
+   </g>
+   <g id="patch_3">
+    <path d="M 628.284255 94.249636 
+L 531.109985 94.249636 
+L 531.109985 111.913243 
+L 628.284255 111.913243 
+z
+" clip-path="url(#pbf4c273c4d)" style="fill: #117568"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 628.284255 134.394197 
+L 324.353624 134.394197 
+L 324.353624 152.057803 
+L 628.284255 152.057803 
+z
+" clip-path="url(#pbf4c273c4d)" style="fill: #117568"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 628.284255 174.538757 
+L 628.006373 174.538757 
+L 628.006373 192.202364 
+L 628.284255 192.202364 
+z
+" clip-path="url(#pbf4c273c4d)" style="fill: #117568"/>
+   </g>
+   <g id="line2d_12">
+    <path d="M 628.284255 197.1 
+L 628.284255 89.352 
+" clip-path="url(#pbf4c273c4d)" style="fill: none; stroke-dasharray: 3.7,1.6; stroke-dashoffset: 0; stroke: #526579"/>
+   </g>
+   <g id="text_9">
+    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: end; fill: #15314a" x="523.903858" y="105.679096" transform="rotate(-0 523.903858 105.679096)">-9.4%</text>
+   </g>
+   <g id="text_10">
+    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: end; fill: #15314a" x="317.147497" y="145.823656" transform="rotate(-0 317.147497 145.823656)">-29.5%</text>
+   </g>
+   <g id="text_11">
+    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: end; fill: #15314a" x="620.800245" y="185.968217" transform="rotate(-0 620.800245 185.968217)">-0.0%</text>
+   </g>
+  </g>
+  <g id="text_12">
+   <text style="font-weight: 700; font-size: 18px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #15314a" x="30.24" y="26.28" transform="rotate(-0 30.24 26.28)">Planar output and resizing</text>
+  </g>
+  <g id="text_13">
+   <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #15314a" x="30.24" y="57.816" transform="rotate(-0 30.24 57.816)">Single-thread confirmation runs on two lossless images. Left of zero is faster.</text>
+  </g>
+  <g id="text_14">
+   <text style="font-size: 8px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #4b6071" x="30.24" y="248.346" transform="rotate(-0 30.24 248.346)">Core i7-13700K   ·   AVX2   ·   Rust 1.100.1   ·   Assembly 6fa9de2   ·   PR 402f465</text>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="pbf4c273c4d">
+   <rect x="226.8" y="89.352" width="483.84" height="107.748"/>
+  </clipPath>
+ </defs>
+</svg>
