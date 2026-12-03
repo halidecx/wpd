@@ -288,7 +288,17 @@ fn packed_rows_span(
     by_layout!(layout, run);
 
     if let (Some(alpha), Some(dispatch)) = (&src.a, dsp.alpha_dispatcher(layout)) {
-        dispatch_alpha_rows(dispatch, dst, alpha, width, first, row_end);
+        // At an even partial end, the last row has alpha but its bilinear
+        // colour still needs the next chroma row. Write even its opaque spans.
+        let deferred = row_end < height && row_end.is_multiple_of(2);
+        let ready = row_end - usize::from(deferred);
+        dispatch_alpha_rows(dispatch, dst, alpha, width, first, ready);
+        if deferred {
+            dispatch(
+                dst.row_mut(ready as i32, 0, 4 * width),
+                alpha.row(ready as i32, 0, width),
+            );
+        }
     }
 }
 
@@ -1019,6 +1029,7 @@ mod tests {
 
         src.alloc_planar(w as i32, h as i32, true).unwrap();
         for y in 0..h as i32 {
+            src.frame_mut().row(3, y).fill(255);
             for (x, p) in src.frame_mut().row(0, y).iter_mut().enumerate() {
                 *p = (x as u8).wrapping_mul(7).wrapping_add(y as u8);
             }
@@ -1035,7 +1046,7 @@ mod tests {
                 y: f.plane[0],
                 u: f.plane[1],
                 v: f.plane[2],
-                a: None,
+                a: Some(f.plane[3]),
             }
         }
 
@@ -1076,6 +1087,16 @@ mod tests {
                 end,
                 1,
             );
+            if end < h && end.is_multiple_of(2) {
+                // Bilinear colour waits for the next row, but this row's alpha is ready.
+                assert!(split
+                    .frame()
+                    .row(0, end as i32 - 1)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|p| p[0] == 255));
+            }
             at = end;
         }
 
