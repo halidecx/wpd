@@ -138,10 +138,23 @@ fn dispatch_alpha_rows(
     to: usize,
 ) {
     for y in from..to {
-        dispatch(
-            dst.row_mut(y as i32, 0, 4 * width),
-            alpha.row(y as i32, 0, width),
-        );
+        let pixels = dst.row_mut(y as i32, 0, 4 * width);
+        let weights = alpha.row(y as i32, 0, width);
+        // Colour conversion already wrote 255 to alpha. Dispatch the spans
+        // between opaque runs while these rows are still in the cache.
+        let mut start = 0;
+        for (i, group) in weights.as_chunks::<32>().0.iter().enumerate() {
+            if *group == [255; 32] {
+                let end = i * 32;
+                if start < end {
+                    dispatch(&mut pixels[4 * start..4 * end], &weights[start..end]);
+                }
+                start = end + 32;
+            }
+        }
+        if start < width {
+            dispatch(&mut pixels[4 * start..], &weights[start..]);
+        }
     }
 }
 

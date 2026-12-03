@@ -84,11 +84,8 @@ impl Picture {
         }
 
         if self.data.len() < total {
-            self.data.clear();
-            self.data
-                .try_reserve_exact(total)
-                .map_err(|_| Error::NoMemory)?;
-            self.data.resize(total, 0);
+            self.data = Vec::new();
+            self.data = crate::picture::try_zeroed(total)?;
         } else {
             self.data[..total].fill(0);
         }
@@ -737,12 +734,17 @@ impl Decoder {
     }
 
     #[inline(always)]
-    fn decode_intra4x4_modes(&mut self, buf: &[u8], mb: &mut Macroblock, mb_x: usize) {
+    fn decode_intra4x4_modes(
+        &mut self,
+        c: &mut TokenCoder,
+        buf: &[u8],
+        mb: &mut Macroblock,
+        mb_x: usize,
+    ) {
         let top: &mut [u8; 4] = (&mut self.intra4x4_pred_mode_top[4 * mb_x..][..4])
             .try_into()
             .expect("the slice is 4 long");
         let mut t = *top;
-        let mut c = self.c.tokens();
 
         for y in 0..4 {
             let mut mode = self.intra4x4_pred_mode_left[y];
@@ -750,20 +752,24 @@ impl Decoder {
             for x in 0..4 {
                 let ctx = &PRED4X4_PROB_INTRA[usize::from(t[x])][usize::from(mode)];
 
-                mode = read_pred4x4_mode(&mut c, buf, ctx);
+                mode = read_pred4x4_mode(c, buf, ctx);
                 t[x] = mode;
             }
             mb.intra4x4_pred_mode_mb[4 * y..4 * y + 4].copy_from_slice(&t);
             self.intra4x4_pred_mode_left[y] = mode;
         }
-        self.c = c.finish();
+
         *top = t;
     }
 
     #[inline(always)]
-    fn decode_mb_mode(&mut self, buf: &[u8], mb: &mut Macroblock, mb_x: usize) {
-        let c = &mut self.c;
-
+    fn read_mode(
+        &mut self,
+        c: &mut TokenCoder,
+        buf: &[u8],
+        mb: &mut Macroblock,
+        mb_x: usize,
+    ) {
         mb.segment = if !self.segmentation.update_map {
             0
         } else if !c.get_prob_branchy(buf, self.prob.segmentid[0]) {
@@ -788,15 +794,13 @@ impl Decoder {
         };
 
         if mb.mode == MODE_I4 {
-            self.decode_intra4x4_modes(buf, mb, mb_x);
+            self.decode_intra4x4_modes(c, buf, mb, mb_x);
         } else {
             let mode = PRED4X4_MODE[mb.mode] as u8;
 
             self.intra4x4_pred_mode_top[4 * mb_x..4 * mb_x + 4].fill(mode);
             self.intra4x4_pred_mode_left.fill(mode);
         }
-
-        let c = &mut self.c;
 
         mb.chroma_pred_mode = if !c.get_prob_branchy(buf, PRED8X8C_PROB_INTRA[0]) {
             pred::DC_PRED8X8
@@ -812,7 +816,9 @@ impl Decoder {
     /// Reads one macroblock's modes and coefficients into `mb`.
     #[inline(always)]
     fn parse_mb(&mut self, buf: &[u8], part: usize, mb: &mut Macroblock, mb_x: usize) {
-        self.decode_mb_mode(buf, mb, mb_x);
+        let mut c = self.c.tokens();
+        self.read_mode(&mut c, buf, mb, mb_x);
+        self.c = c.finish();
         self.coeffs.parse_mb(buf, part, mb, mb_x);
     }
 }
@@ -906,25 +912,11 @@ impl Coeffs {
         }
     }
 
-    #[inline(never)]
-    fn read_coeffs(
-        &mut self,
-        buf: &[u8],
-        part: usize,
-        mb: &mut Macroblock,
-        mb_x: usize,
-    ) {
-        crate::cpu::entropy_kernel(
-            #[inline(always)]
-            || self.decode_mb_coeffs(buf, part, mb, mb_x),
-        );
-    }
-
     /// Reads the coefficients of a macroblock whose modes are in `mb`.
     #[inline(always)]
     fn parse_mb(&mut self, buf: &[u8], part: usize, mb: &mut Macroblock, mb_x: usize) {
         if !mb.skip {
-            self.read_coeffs(buf, part, mb, mb_x);
+            self.decode_mb_coeffs(buf, part, mb, mb_x);
         }
         if mb.skip {
             let keep = if mb.mode != MODE_I4 { 0 } else { NNZ_Y2 };
@@ -936,6 +928,7 @@ impl Coeffs {
 
     /// Reads the coefficients of a row whose modes are parsed. False once a
     /// partition has run dry in it, and the frame stops there.
+    #[inline(always)]
     fn parse_row(&mut self, buf: &[u8], part: usize, row: &mut MbRow) -> bool {
         self.left_nnz = 0;
         for (mb_x, mb) in row.mbs.iter_mut().enumerate() {
@@ -1701,6 +1694,10 @@ impl Decoder {
             return self.decode_rows_relayed(planes, chunk, threads);
         }
 
+        if !resumable && self.mb_width >= 8 && self.mb_height >= 4 {
+            return self.decode_rows_serial(planes, chunk);
+        }
+
         let start_row = if resumable { self.mb_y } else { 0 };
         let mut mb = Macroblock::default();
 
@@ -1774,6 +1771,47 @@ impl Decoder {
         Ok(Status::Done)
     }
 
+    /// Parse a row from each entropy partition in turn. The coefficient
+    /// decoder and reconstruction can then run through their blocks without
+    /// switching back to the mode tree at every macroblock.
+    #[inline(always)]
+    fn decode_rows_serial(
+        &mut self,
+        planes: &mut Planes<'_>,
+        chunk: &[u8],
+    ) -> Result<Status> {
+        let mut row = MbRow::default();
+        row.mbs
+            .try_reserve_exact(self.mb_width)
+            .map_err(|_| Error::NoMemory)?;
+        row.mbs.resize_with(self.mb_width, Macroblock::default);
+
+        for mb_y in 0..self.mb_height {
+            let part = mb_y & (self.num_coeff_partitions - 1);
+            self.read_row_modes(chunk, mb_y, &mut row);
+            self.coeffs.parse_row(chunk, part, &mut row);
+            self.recon.reconstruct_row(planes, &mut row);
+            if !row.filter {
+                return Err(Error::InvalidData);
+            }
+        }
+        self.mb_y = self.mb_height;
+        self.mb_rows_done = self.mb_height;
+        Ok(Status::Done)
+    }
+
+    #[inline(always)]
+    fn read_row_modes(&mut self, chunk: &[u8], mb_y: usize, row: &mut MbRow) {
+        self.intra4x4_pred_mode_left = [pred::DC_PRED as u8; 4];
+        let mut c = self.c.tokens();
+        for (mb_x, mb) in row.mbs.iter_mut().enumerate() {
+            self.read_mode(&mut c, chunk, mb, mb_x);
+        }
+        self.c = c.finish();
+        row.mb_y = mb_y;
+        row.modes_dry = self.c.overran();
+    }
+
     /// Parses rows here while other threads reconstruct and filter the ones
     /// parsed before them. Entropy decoding is most of the work and runs
     /// through each partition in order, so a still gets its threads from
@@ -1799,8 +1837,12 @@ impl Decoder {
         let mut recon = std::mem::take(&mut self.recon);
         let mut coeffs = std::mem::take(&mut self.coeffs);
         let parts = self.num_coeff_partitions;
-        let mut parse =
-            |row: &mut MbRow| coeffs.parse_row(chunk, row.mb_y & (parts - 1), row);
+        let mut parse = |row: &mut MbRow| {
+            crate::cpu::entropy_kernel(
+                #[inline(always)]
+                || coeffs.parse_row(chunk, row.mb_y & (parts - 1), row),
+            )
+        };
         let (ret, rows) = if threads >= 3 {
             let mut reconstruct = |row: &mut MbRow| {
                 recon.reconstruct_row(planes, row);
@@ -1834,7 +1876,12 @@ impl Decoder {
             let relayed = crate::task::relay(
                 threads,
                 rows,
-                |relay| self.parse_rows(chunk, relay),
+                |relay| {
+                    crate::cpu::entropy_kernel(
+                        #[inline(always)]
+                        || self.parse_rows(chunk, relay),
+                    )
+                },
                 &mut [&mut reconstruct],
             );
 
@@ -1919,15 +1966,8 @@ impl Decoder {
             };
 
             done(&mut row);
-            self.intra4x4_pred_mode_left = [pred::DC_PRED as u8; 4];
-            for (mb_x, mb) in row.mbs.iter_mut().enumerate() {
-                self.decode_mb_mode(chunk, mb, mb_x);
-            }
-
-            let dry = self.c.overran();
-
-            row.mb_y = mb_y;
-            row.modes_dry = dry;
+            self.read_row_modes(chunk, mb_y, &mut row);
+            let dry = row.modes_dry;
             row.pending = true;
             if !relay.pass(row) || dry {
                 ret = Err(Error::InvalidData);
@@ -2063,25 +2103,20 @@ fn decode_block_coeffs(
     buf: &[u8],
     block: &mut [i16; 16],
     probs: &TokenProbs,
-    mut i: usize,
-    ctx: usize,
+    i: usize,
+    mut ctx: usize,
     first: u8,
     qmul: [i16; 2],
 ) -> usize {
-    let mut token_prob = &probs[i][ctx];
-
     if !c.get_prob_branchy(buf, first) {
         return 0;
     }
-    loop {
-        while !c.get_prob_branchy(buf, token_prob[1]) {
-            i += 1;
-            if i == 16 {
-                return i;
-            }
-            token_prob = &probs[i][0];
+    for (i, row) in probs.iter().enumerate().skip(i) {
+        let token_prob = &row[ctx];
+        if !c.get_prob_branchy(buf, token_prob[1]) {
+            ctx = 0;
+            continue;
         }
-
         let coeff;
         let next_ctx;
 
@@ -2117,15 +2152,14 @@ fn decode_block_coeffs(
         block[ZIGZAG_SCAN[i] as usize & 15] =
             (c.get_signed(buf, coeff) * i32::from(qmul[usize::from(i != 0)])) as i16;
 
-        i += 1;
-        if i >= 16 {
-            return i;
-        }
-        token_prob = &probs[i][next_ctx];
-        if !c.get_prob_branchy(buf, token_prob[0]) {
-            return i;
+        ctx = next_ctx;
+        if let Some(next) = probs.get(i + 1) {
+            if !c.get_prob_branchy(buf, next[ctx][0]) {
+                return i + 1;
+            }
         }
     }
+    16
 }
 
 #[cfg(test)]

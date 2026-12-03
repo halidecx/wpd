@@ -177,28 +177,31 @@ mod imp {
                     range: self.range + 1,
                     ..self
                 },
-                shift: 0,
+                exponent: 24,
             }
         }
     }
 
-    /* The coefficient loop's coder keeps its range as the width the last
-     * decision left and the shift that renormalizes it; RangeCoder's range
-     * is (range << shift) - 1. The next split multiplies before it shifts,
-     * so finding the shift overlaps the multiply instead of preceding it:
-     * seven or eight cycles from one range to the next instead of nine. */
+    // Keep the unnormalized width so the next probability multiply can start
+    // while leading_zeros finds its exponent. The exponent includes a bias
+    // of 24: shifting a width by that exponent puts its leading bit at bit 31.
     #[derive(Clone, Copy)]
     pub struct TokenCoder {
         c: RangeCoder,
-        shift: u32,
+        exponent: u32,
     }
 
     impl TokenCoder {
         pub fn finish(self) -> RangeCoder {
             RangeCoder {
-                range: (self.c.range << self.shift) - 1,
+                range: self.width() - 1,
                 ..self.c
             }
+        }
+
+        #[inline(always)]
+        fn width(&self) -> u32 {
+            ((u64::from(self.c.range) << self.exponent) >> 24) as u32
         }
 
         /* One past RangeCoder's split. */
@@ -206,16 +209,18 @@ mod imp {
         fn split(&self, prob: u8) -> u32 {
             let p = u32::from(prob);
 
-            (((self.c.range * p) << self.shift) + 256 - p) >> 8
+            (((u64::from(self.c.range * p) << self.exponent)
+                + (u64::from(256 - p) << 24))
+                >> 32) as u32
         }
 
         #[inline(always)]
         fn set_range(&mut self, range: u32, pos: i32) {
-            let shift = range.leading_zeros() ^ 0b1_1000;
+            let exponent = range.leading_zeros();
 
             self.c.range = range;
-            self.shift = shift;
-            self.c.bits = pos - shift as i32;
+            self.exponent = exponent;
+            self.c.bits = pos + 24 - exponent as i32;
         }
 
         #[inline(always)]
@@ -230,7 +235,7 @@ mod imp {
             let bit = u32::from(value >= split);
             let range = if bit != 0 {
                 self.c.value -= u64::from(split) << pos;
-                (self.c.range << self.shift) - split
+                self.width() - split
             } else {
                 split
             };
@@ -251,14 +256,14 @@ mod imp {
             }
 
             let pos = self.c.bits;
-            let full = self.c.range << self.shift;
+            let full = self.width();
             let split = (full + 1) >> 1;
             let value = (self.c.value >> pos) as u32;
             let mask = ((split - 1).wrapping_sub(value) as i32) >> 31;
 
             self.c.value -= u64::from(split & mask as u32) << pos;
             self.c.range = if mask != 0 { full - split } else { split };
-            self.shift = 1;
+            self.exponent = 25;
             self.c.bits = pos - 1;
             (v ^ mask) - mask
         }
