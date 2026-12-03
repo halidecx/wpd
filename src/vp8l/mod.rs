@@ -657,22 +657,31 @@ impl Decoder {
                     Plan::default()
                 };
 
-                lengths.fill(0);
-                if gb.bit(buf) != 0 {
-                    huffman::read_simple_code(gb, buf, &mut plan, lengths);
+                let simple = if gb.bit(buf) != 0 {
+                    Some(huffman::simple_symbols(gb, buf))
                 } else {
+                    lengths.fill(0);
                     huffman::read_normal_code(gb, buf, &mut plan, lengths)?;
-                }
+                    None
+                };
                 /* Match libwebp: reject Huffman tables read past the chunk. */
                 if gb.is_eos(buf) {
                     crate::log::error("prefix code runs past the end of the data");
                     return Err(Error::InvalidData);
                 }
-                if let Some(group) = group {
-                    img.groups[group].trees[j] =
-                        huffman::build(&mut img.arena, &mut plan, lengths, sorted)?;
-                } else {
-                    huffman::validate(&mut plan, lengths, sorted)?;
+                let tree = group.map(|g| &mut img.groups[g].trees[j]);
+                match (simple, tree) {
+                    (Some(symbols), tree) => huffman::install_simple(
+                        &mut img.arena,
+                        tree,
+                        symbols,
+                        alphabet_size,
+                    )?,
+                    (None, Some(tree)) => {
+                        *tree =
+                            huffman::build(&mut img.arena, &mut plan, lengths, sorted)?
+                    }
+                    (None, None) => huffman::validate(&mut plan, lengths, sorted)?,
                 }
             }
 
