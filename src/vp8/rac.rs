@@ -82,6 +82,22 @@ mod imp {
             }
         }
 
+        // A zero with probability 255 subtracts one from the range and reads
+        // no bits until the range needs normalizing or the code reaches it.
+        #[inline(always)]
+        pub fn skip_zeros_255(&mut self, buf: &[u8], limit: u8) -> u8 {
+            if self.bits < 0 {
+                self.refill(buf);
+            }
+            let value = (self.value >> self.bits) as u32;
+            let n = self
+                .range
+                .saturating_sub(value.max(127))
+                .min(u32::from(limit));
+            self.range -= n;
+            n as u8
+        }
+
         #[inline(always)]
         pub fn get_prob(&mut self, buf: &[u8], prob: u8) -> u32 {
             let mut range = self.range;
@@ -161,28 +177,31 @@ mod imp {
                     range: self.range + 1,
                     ..self
                 },
-                shift: 0,
+                exponent: 24,
             }
         }
     }
 
-    /* The coefficient loop's coder keeps its range as the width the last
-     * decision left and the shift that renormalizes it; RangeCoder's range
-     * is (range << shift) - 1. The next split multiplies before it shifts,
-     * so finding the shift overlaps the multiply instead of preceding it:
-     * seven or eight cycles from one range to the next instead of nine. */
+    // Keep the unnormalized width so the next probability multiply can start
+    // while leading_zeros finds its exponent. The exponent includes a bias
+    // of 24: shifting a width by that exponent puts its leading bit at bit 31.
     #[derive(Clone, Copy)]
     pub struct TokenCoder {
         c: RangeCoder,
-        shift: u32,
+        exponent: u32,
     }
 
     impl TokenCoder {
         pub fn finish(self) -> RangeCoder {
             RangeCoder {
-                range: (self.c.range << self.shift) - 1,
+                range: self.width() - 1,
                 ..self.c
             }
+        }
+
+        #[inline(always)]
+        fn width(&self) -> u32 {
+            ((u64::from(self.c.range) << self.exponent) >> 24) as u32
         }
 
         /* One past RangeCoder's split. */
@@ -190,16 +209,18 @@ mod imp {
         fn split(&self, prob: u8) -> u32 {
             let p = u32::from(prob);
 
-            (((self.c.range * p) << self.shift) + 256 - p) >> 8
+            (((u64::from(self.c.range * p) << self.exponent)
+                + (u64::from(256 - p) << 24))
+                >> 32) as u32
         }
 
         #[inline(always)]
         fn set_range(&mut self, range: u32, pos: i32) {
-            let shift = range.leading_zeros() ^ 0b1_1000;
+            let exponent = range.leading_zeros();
 
             self.c.range = range;
-            self.shift = shift;
-            self.c.bits = pos - shift as i32;
+            self.exponent = exponent;
+            self.c.bits = pos + 24 - exponent as i32;
         }
 
         #[inline(always)]
@@ -214,7 +235,7 @@ mod imp {
             let bit = u32::from(value >= split);
             let range = if bit != 0 {
                 self.c.value -= u64::from(split) << pos;
-                (self.c.range << self.shift) - split
+                self.width() - split
             } else {
                 split
             };
@@ -225,30 +246,7 @@ mod imp {
 
         #[inline(always)]
         pub fn get_prob_branchy(&mut self, buf: &[u8], prob: u8) -> bool {
-            if self.c.bits < 0 {
-                self.c.refill(buf);
-            }
-
-            let pos = self.c.bits;
-            let p = u32::from(prob);
-            let a = (self.c.range * p) << self.shift;
-            let value = (self.c.value >> pos) as u32;
-
-            /* value >= split, decided before the split's final add and
-             * shift: the branch resolves as early as RangeCoder's does.
-             * In 64 bits, since value is not bounded by the range: a
-             * partition that opens with 0xff starts above it, the gap
-             * doubles with every shift, and value << 8 would wrap. */
-            if (u64::from(value) << 8) + u64::from(p) > u64::from(a) {
-                let split = (a + 256 - p) >> 8;
-
-                self.c.value -= u64::from(split) << pos;
-                self.set_range((self.c.range << self.shift) - split, pos);
-                true
-            } else {
-                self.set_range((a + 256 - p) >> 8, pos);
-                false
-            }
+            self.get_prob(buf, prob) != 0
         }
 
         #[inline(always)]
@@ -258,14 +256,14 @@ mod imp {
             }
 
             let pos = self.c.bits;
-            let full = self.c.range << self.shift;
+            let full = self.width();
             let split = (full + 1) >> 1;
             let value = (self.c.value >> pos) as u32;
             let mask = ((split - 1).wrapping_sub(value) as i32) >> 31;
 
             self.c.value -= u64::from(split & mask as u32) << pos;
             self.c.range = if mask != 0 { full - split } else { split };
-            self.shift = 1;
+            self.exponent = 25;
             self.c.bits = pos - 1;
             (v ^ mask) - mask
         }
@@ -435,6 +433,10 @@ mod imp {
             }
         }
 
+        pub fn skip_zeros_255(&mut self, _buf: &[u8], _limit: u8) -> u8 {
+            0
+        }
+
         pub fn tokens(self) -> Self {
             self
         }
@@ -575,6 +577,25 @@ mod tests {
         let mut c = RangeCoder::start(&buf, 0, buf.len());
 
         assert_eq!(c.get_tree(&buf, &tree, &probs), 1);
+    }
+
+    #[test]
+    fn runs_of_unchanged_probabilities_match_individual_decisions() {
+        for buf in [&[][..], &[0; 16], &[0xff; 16], &[0x71, 0xe8, 0x49, 0xab]] {
+            let mut single = RangeCoder::start(buf, 0, buf.len());
+            let mut batched = single;
+            for limit in [1, 127, 255, 32, 255, 7].into_iter().cycle().take(100) {
+                let zeros = batched.skip_zeros_255(buf, limit);
+                assert!(zeros <= limit);
+                for _ in 0..zeros {
+                    assert!(!single.get_prob_branchy(buf, 255));
+                }
+                // A batch can stop at a normalization or a nonzero symbol.
+                assert_eq!(single.get_prob(buf, 255), batched.get_prob(buf, 255));
+                assert_eq!(single.get_prob(buf, limit), batched.get_prob(buf, limit));
+                assert_eq!(single.overran(), batched.overran());
+            }
+        }
     }
 
     #[test]

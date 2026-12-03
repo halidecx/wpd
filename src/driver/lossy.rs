@@ -153,16 +153,11 @@ impl FrameSlot {
         };
 
         if self.alpha_plane.len() < alpha_size {
-            if self
-                .alpha_plane
-                .try_reserve(alpha_size - self.alpha_plane.len())
-                .is_err()
-            {
-                return Err(Error::NoMemory);
-            }
-            self.alpha_plane.resize(alpha_size, 0);
+            self.alpha_plane = Vec::new();
+            self.alpha_plane = crate::picture::try_zeroed(alpha_size)?;
+        } else {
+            self.alpha_plane[..alpha_size].fill(0);
         }
-        self.alpha_plane[..alpha_size].fill(0);
         Ok(())
     }
 

@@ -39,7 +39,7 @@ impl Plane {
     fn stride_for(width: usize) -> usize {
         let stride = (width + PLANE_COL_PAD + ALIGN - 1) & !(ALIGN - 1);
 
-        if stride % 1024 == 0 {
+        if stride.is_multiple_of(1024) {
             stride + ALIGN
         } else {
             stride
@@ -84,11 +84,8 @@ impl Picture {
         }
 
         if self.data.len() < total {
-            self.data.clear();
-            self.data
-                .try_reserve_exact(total)
-                .map_err(|_| Error::NoMemory)?;
-            self.data.resize(total, 0);
+            self.data = Vec::new();
+            self.data = crate::picture::try_zeroed(total)?;
         } else {
             self.data[..total].fill(0);
         }
@@ -232,8 +229,21 @@ struct MbRow {
     mbs: Vec<Macroblock>,
 }
 
-/// Rows a parser may run ahead of reconstruction by. Eight did no better.
-const RELAY_ROWS: usize = 4;
+impl MbRow {
+    fn resize(&mut self, width: usize) -> Result<()> {
+        if self.mbs.len() != width {
+            self.mbs
+                .try_reserve_exact(width.saturating_sub(self.mbs.len()))
+                .map_err(|_| Error::NoMemory)?;
+            self.mbs.resize_with(width, Macroblock::default);
+        }
+        Ok(())
+    }
+}
+
+/// Six rows let the parser run ahead during uneven coefficient and filter work.
+/// The macroblock storage for each one is allocated when it first reaches the parser.
+const RELAY_ROWS: usize = 6;
 
 /// On two threads the coefficients get one to themselves, the modes and
 /// reconstruction sharing the other, when they carry at least this many
@@ -273,6 +283,52 @@ struct Recon {
     filter_strength: Vec<FilterStrength>,
 }
 
+// Power-of-two strides let the coefficient loop address a context with shifts.
+type TokenProbs = [[[u8; 16]; 4]; 16];
+
+static INITIAL_TOKEN_PROBS: [TokenProbs; 4] = {
+    let mut table = [[[[0; 16]; 4]; 16]; 4];
+    let mut plane = 0;
+    while plane < 4 {
+        let mut band = 0;
+        while band < 16 {
+            let mut ctx = 0;
+            while ctx < 3 {
+                let mut i = 0;
+                while i < NUM_DCT_TOKENS - 1 {
+                    table[plane][band][ctx][i] =
+                        TOKEN_DEFAULT_PROBS[plane][COEFF_BAND[band] as usize][ctx][i];
+                    i += 1;
+                }
+                ctx += 1;
+            }
+            band += 1;
+        }
+        plane += 1;
+    }
+    table
+};
+
+const UPDATE_COUNT: usize = 4 * 8 * 3 * (NUM_DCT_TOKENS - 1);
+static TOKEN_UPDATES: [(u8, u8); UPDATE_COUNT] = {
+    let mut entries = [(0, 0); UPDATE_COUNT];
+    let mut k = UPDATE_COUNT;
+    let mut run = 0u8;
+    while k > 0 {
+        k -= 1;
+        let ctx = k / (NUM_DCT_TOKENS - 1);
+        let prob = TOKEN_UPDATE_PROBS[ctx / 24][ctx / 3 % 8][ctx % 3]
+            [k % (NUM_DCT_TOKENS - 1)];
+        run = if prob == 255 {
+            run.saturating_add(1)
+        } else {
+            0
+        };
+        entries[k] = (prob, run);
+    }
+    entries
+};
+
 /// What parsing the coefficients reads and writes, apart from the modes, so
 /// the two can run on different threads.
 #[derive(Default)]
@@ -280,7 +336,7 @@ struct Coeffs {
     /* Its own table, for the WHT it runs on the DC coefficients. */
     dsp: Vp8Dsp,
     qmat: [QMat; 4],
-    token: [[[[u8; NUM_DCT_TOKENS - 1]; 3]; 16]; 4],
+    token: [TokenProbs; 4],
     top_nnz: Vec<u16>,
     left_nnz: u16,
     block_dc: BlockDc,
@@ -618,12 +674,7 @@ impl Decoder {
             crate::log::warning("Upscaling is not supported");
         }
 
-        for (plane, defaults) in self.coeffs.token.iter_mut().zip(&TOKEN_DEFAULT_PROBS)
-        {
-            for (band, probs) in plane.iter_mut().zip(&COEFF_BAND) {
-                *band = defaults[*probs as usize];
-            }
-        }
+        self.coeffs.token = INITIAL_TOKEN_PROBS;
         self.segmentation = Segmentation::default();
         self.lf_delta = LfDelta::default();
 
@@ -664,24 +715,28 @@ impl Decoder {
         self.get_quants(buf);
         self.c.get(buf);
 
-        for (i, plane) in TOKEN_UPDATE_PROBS.iter().enumerate() {
-            for (j, band) in plane.iter().enumerate() {
-                for (k, ctx) in band.iter().enumerate() {
-                    for (l, &update) in ctx.iter().enumerate() {
-                        if !self.c.get_prob_branchy(buf, update) {
-                            continue;
-                        }
-                        let prob = self.c.get_uint(buf, 8) as u8;
-
-                        for &index in &COEFF_BAND_INDEXES[j] {
-                            if index < 0 {
-                                break;
-                            }
-                            self.coeffs.token[i][index as usize][k][l] = prob;
-                        }
-                    }
+        let mut k = 0;
+        while k < UPDATE_COUNT {
+            let (prob, run) = TOKEN_UPDATES[k];
+            if run != 0 {
+                let zeros = self.c.skip_zeros_255(buf, run);
+                if zeros != 0 {
+                    k += usize::from(zeros);
+                    continue;
                 }
             }
+            if self.c.get_prob_branchy(buf, prob) {
+                let value = self.c.get_uint(buf, 8) as u8;
+                let ctx = k / (NUM_DCT_TOKENS - 1);
+                for &index in &COEFF_BAND_INDEXES[ctx / 3 % 8] {
+                    if index < 0 {
+                        break;
+                    }
+                    self.coeffs.token[ctx / 24][index as usize][ctx % 3]
+                        [k % (NUM_DCT_TOKENS - 1)] = value;
+                }
+            }
+            k += 1;
         }
 
         self.mbskip_enabled = self.c.get(buf) != 0;
@@ -692,7 +747,13 @@ impl Decoder {
     }
 
     #[inline(always)]
-    fn decode_intra4x4_modes(&mut self, buf: &[u8], mb: &mut Macroblock, mb_x: usize) {
+    fn decode_intra4x4_modes(
+        &mut self,
+        c: &mut TokenCoder,
+        buf: &[u8],
+        mb: &mut Macroblock,
+        mb_x: usize,
+    ) {
         let top: &mut [u8; 4] = (&mut self.intra4x4_pred_mode_top[4 * mb_x..][..4])
             .try_into()
             .expect("the slice is 4 long");
@@ -704,19 +765,24 @@ impl Decoder {
             for x in 0..4 {
                 let ctx = &PRED4X4_PROB_INTRA[usize::from(t[x])][usize::from(mode)];
 
-                mode = read_pred4x4_mode(&mut self.c, buf, ctx);
+                mode = read_pred4x4_mode(c, buf, ctx);
                 t[x] = mode;
             }
             mb.intra4x4_pred_mode_mb[4 * y..4 * y + 4].copy_from_slice(&t);
             self.intra4x4_pred_mode_left[y] = mode;
         }
+
         *top = t;
     }
 
     #[inline(always)]
-    fn decode_mb_mode(&mut self, buf: &[u8], mb: &mut Macroblock, mb_x: usize) {
-        let c = &mut self.c;
-
+    fn read_mode(
+        &mut self,
+        c: &mut TokenCoder,
+        buf: &[u8],
+        mb: &mut Macroblock,
+        mb_x: usize,
+    ) {
         mb.segment = if !self.segmentation.update_map {
             0
         } else if !c.get_prob_branchy(buf, self.prob.segmentid[0]) {
@@ -741,15 +807,13 @@ impl Decoder {
         };
 
         if mb.mode == MODE_I4 {
-            self.decode_intra4x4_modes(buf, mb, mb_x);
+            self.decode_intra4x4_modes(c, buf, mb, mb_x);
         } else {
             let mode = PRED4X4_MODE[mb.mode] as u8;
 
             self.intra4x4_pred_mode_top[4 * mb_x..4 * mb_x + 4].fill(mode);
             self.intra4x4_pred_mode_left.fill(mode);
         }
-
-        let c = &mut self.c;
 
         mb.chroma_pred_mode = if !c.get_prob_branchy(buf, PRED8X8C_PROB_INTRA[0]) {
             pred::DC_PRED8X8
@@ -765,13 +829,15 @@ impl Decoder {
     /// Reads one macroblock's modes and coefficients into `mb`.
     #[inline(always)]
     fn parse_mb(&mut self, buf: &[u8], part: usize, mb: &mut Macroblock, mb_x: usize) {
-        self.decode_mb_mode(buf, mb, mb_x);
+        let mut c = self.c.tokens();
+        self.read_mode(&mut c, buf, mb, mb_x);
+        self.c = c.finish();
         self.coeffs.parse_mb(buf, part, mb, mb_x);
     }
 }
 
 impl Coeffs {
-    #[inline(never)]
+    #[inline(always)]
     fn decode_mb_coeffs(
         &mut self,
         buf: &[u8],
@@ -814,7 +880,7 @@ impl Coeffs {
          * the previous block settles the context; indexing the table put an
          * address computation and a load between a mispredicted end of block
          * and the next decision. */
-        let firsts = |probs: &[[[u8; NUM_DCT_TOKENS - 1]; 3]; 16], i: usize| {
+        let firsts = |probs: &TokenProbs, i: usize| {
             u32::from_le_bytes([probs[i][0][0], probs[i][1][0], probs[i][2][0], 0])
         };
         let luma_first = firsts(luma_probs, luma_start);
@@ -875,6 +941,7 @@ impl Coeffs {
 
     /// Reads the coefficients of a row whose modes are parsed. False once a
     /// partition has run dry in it, and the frame stops there.
+    #[inline(always)]
     fn parse_row(&mut self, buf: &[u8], part: usize, row: &mut MbRow) -> bool {
         self.left_nnz = 0;
         for (mb_x, mb) in row.mbs.iter_mut().enumerate() {
@@ -1395,6 +1462,7 @@ impl Recon {
         }
     }
 
+    #[inline(always)]
     fn reconstruct_row(&mut self, planes: &mut Planes<'_>, row: &mut MbRow) {
         let mb_y = row.mb_y;
         let mut off = self.row_offsets(mb_y);
@@ -1594,7 +1662,10 @@ impl Decoder {
         }
 
         let mut data = std::mem::take(&mut self.picture.data);
-        let ret = self.decode_rows_planes(&mut data, chunk, resumable, threads);
+        let ret = crate::cpu::decoder_kernel(
+            #[inline(always)]
+            || self.decode_rows_planes(&mut data, chunk, resumable, threads),
+        );
 
         self.picture.data = data;
         let status = ret?;
@@ -1608,6 +1679,7 @@ impl Decoder {
         Ok(status)
     }
 
+    #[inline(always)]
     fn decode_rows_planes(
         &mut self,
         data: &mut [u8],
@@ -1634,6 +1706,10 @@ impl Decoder {
 
         if relay {
             return self.decode_rows_relayed(planes, chunk, threads);
+        }
+
+        if !resumable && self.mb_width >= 8 && self.mb_height >= 4 {
+            return self.decode_rows_serial(planes, chunk);
         }
 
         let start_row = if resumable { self.mb_y } else { 0 };
@@ -1709,6 +1785,44 @@ impl Decoder {
         Ok(Status::Done)
     }
 
+    /// Parse a row from each entropy partition in turn. The coefficient
+    /// decoder and reconstruction can then run through their blocks without
+    /// switching back to the mode tree at every macroblock.
+    #[inline(always)]
+    fn decode_rows_serial(
+        &mut self,
+        planes: &mut Planes<'_>,
+        chunk: &[u8],
+    ) -> Result<Status> {
+        let mut row = MbRow::default();
+        row.resize(self.mb_width)?;
+
+        for mb_y in 0..self.mb_height {
+            let part = mb_y & (self.num_coeff_partitions - 1);
+            self.read_row_modes(chunk, mb_y, &mut row);
+            self.coeffs.parse_row(chunk, part, &mut row);
+            self.recon.reconstruct_row(planes, &mut row);
+            if !row.filter {
+                return Err(Error::InvalidData);
+            }
+        }
+        self.mb_y = self.mb_height;
+        self.mb_rows_done = self.mb_height;
+        Ok(Status::Done)
+    }
+
+    #[inline(always)]
+    fn read_row_modes(&mut self, chunk: &[u8], mb_y: usize, row: &mut MbRow) {
+        self.intra4x4_pred_mode_left = [pred::DC_PRED as u8; 4];
+        let mut c = self.c.tokens();
+        for (mb_x, mb) in row.mbs.iter_mut().enumerate() {
+            self.read_mode(&mut c, chunk, mb, mb_x);
+        }
+        self.c = c.finish();
+        row.mb_y = mb_y;
+        row.modes_dry = self.c.overran();
+    }
+
     /// Parses rows here while other threads reconstruct and filter the ones
     /// parsed before them. Entropy decoding is most of the work and runs
     /// through each partition in order, so a still gets its threads from
@@ -1724,24 +1838,27 @@ impl Decoder {
 
         rows.resize_with(RELAY_ROWS, MbRow::default);
         for row in &mut rows {
-            row.mbs
-                .try_reserve(self.mb_width.saturating_sub(row.mbs.len()))
-                .map_err(|_| Error::NoMemory)?;
-            row.mbs.resize_with(self.mb_width, Macroblock::default);
             row.pending = false;
         }
 
         let mut recon = std::mem::take(&mut self.recon);
         let mut coeffs = std::mem::take(&mut self.coeffs);
         let parts = self.num_coeff_partitions;
-        let mut parse =
-            |row: &mut MbRow| coeffs.parse_row(chunk, row.mb_y & (parts - 1), row);
-        let (ret, rows) = if threads >= 3 {
-            let mut reconstruct = |row: &mut MbRow| {
-                recon.reconstruct_row(planes, row);
-                true
-            };
+        let mut parse = |row: &mut MbRow| {
+            crate::cpu::decoder_kernel(
+                #[inline(always)]
+                || coeffs.parse_row(chunk, row.mb_y & (parts - 1), row),
+            )
+        };
+        let mut reconstruct = |row: &mut MbRow| {
+            crate::cpu::decoder_kernel(
+                #[inline(always)]
+                || recon.reconstruct_row(planes, row),
+            );
+            true
+        };
 
+        let (ret, rows) = if threads >= 3 {
             crate::task::relay(
                 threads,
                 rows,
@@ -1760,16 +1877,16 @@ impl Decoder {
                 &mut [&mut parse],
             )
         } else {
-            let mut reconstruct = |row: &mut MbRow| {
-                recon.reconstruct_row(planes, row);
-                true
-            };
-
             self.coeffs = coeffs;
             let relayed = crate::task::relay(
                 threads,
                 rows,
-                |relay| self.parse_rows(chunk, relay),
+                |relay| {
+                    crate::cpu::decoder_kernel(
+                        #[inline(always)]
+                        || self.parse_rows(chunk, relay),
+                    )
+                },
                 &mut [&mut reconstruct],
             );
 
@@ -1815,6 +1932,7 @@ impl Decoder {
                 return Err(Error::InvalidData);
             };
 
+            row.resize(self.mb_width)?;
             self.start_row();
             for (mb_x, mb) in row.mbs.iter_mut().enumerate() {
                 self.parse_mb(chunk, part, mb, mb_x);
@@ -1853,16 +1971,10 @@ impl Decoder {
                 break;
             };
 
+            row.resize(self.mb_width)?;
             done(&mut row);
-            self.intra4x4_pred_mode_left = [pred::DC_PRED as u8; 4];
-            for (mb_x, mb) in row.mbs.iter_mut().enumerate() {
-                self.decode_mb_mode(chunk, mb, mb_x);
-            }
-
-            let dry = self.c.overran();
-
-            row.mb_y = mb_y;
-            row.modes_dry = dry;
+            self.read_row_modes(chunk, mb_y, &mut row);
+            let dry = row.modes_dry;
             row.pending = true;
             if !relay.pass(row) || dry {
                 ret = Err(Error::InvalidData);
@@ -1914,7 +2026,7 @@ impl Decoder {
  * ParseIntraMode does: each branch is predicted, so the next probability is
  * already loaded where a table walk would wait on the tree entry for it. */
 #[inline(always)]
-fn read_pred4x4_mode(c: &mut RangeCoder, buf: &[u8], p: &[u8; 9]) -> u8 {
+fn read_pred4x4_mode(c: &mut TokenCoder, buf: &[u8], p: &[u8; 9]) -> u8 {
     let mode = if !c.get_prob_branchy(buf, p[0]) {
         pred::DC_PRED
     } else if !c.get_prob_branchy(buf, p[1]) {
@@ -1997,26 +2109,21 @@ fn decode_block_coeffs(
     c: &mut TokenCoder,
     buf: &[u8],
     block: &mut [i16; 16],
-    probs: &[[[u8; NUM_DCT_TOKENS - 1]; 3]; 16],
-    mut i: usize,
-    ctx: usize,
+    probs: &TokenProbs,
+    i: usize,
+    mut ctx: usize,
     first: u8,
     qmul: [i16; 2],
 ) -> usize {
-    let mut token_prob = &probs[i][ctx];
-
     if !c.get_prob_branchy(buf, first) {
         return 0;
     }
-    loop {
-        while !c.get_prob_branchy(buf, token_prob[1]) {
-            i += 1;
-            if i == 16 {
-                return i;
-            }
-            token_prob = &probs[i][0];
+    for (i, row) in probs.iter().enumerate().skip(i) {
+        let token_prob = &row[ctx];
+        if !c.get_prob_branchy(buf, token_prob[1]) {
+            ctx = 0;
+            continue;
         }
-
         let coeff;
         let next_ctx;
 
@@ -2052,15 +2159,14 @@ fn decode_block_coeffs(
         block[ZIGZAG_SCAN[i] as usize & 15] =
             (c.get_signed(buf, coeff) * i32::from(qmul[usize::from(i != 0)])) as i16;
 
-        i += 1;
-        if i >= 16 {
-            return i;
-        }
-        token_prob = &probs[i][next_ctx];
-        if !c.get_prob_branchy(buf, token_prob[0]) {
-            return i;
+        ctx = next_ctx;
+        if let Some(next) = probs.get(i + 1) {
+            if !c.get_prob_branchy(buf, next[ctx][0]) {
+                return i + 1;
+            }
         }
     }
+    16
 }
 
 #[cfg(test)]

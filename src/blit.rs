@@ -121,14 +121,14 @@ pub fn copy_yuva(
     let nb = src.format.nb_components();
     let (base_x, base_y) = (dst_x + r.x, dst_y + r.y);
 
-    for comp in 0..nb {
+    for (comp, plane) in src.plane.iter().enumerate().take(nb) {
         let shift = u32::from(comp == 1 || comp == 2);
         let len = ceil_rshift(r.w, shift) as usize;
         let from_src = (r.x >> shift) as usize;
         let from_dst = (base_x >> shift) as usize;
 
         for y in 0..ceil_rshift(r.h, shift) {
-            let s = src.plane[comp].row((r.y >> shift) + y, from_src, len);
+            let s = plane.row((r.y >> shift) + y, from_src, len);
 
             dst.planes_mut()[comp]
                 .row_mut((base_y >> shift) + y, from_dst, len)
@@ -154,7 +154,7 @@ pub fn clear(dst: &mut FrameMut<'_>, argb: bool, colour: [u8; 4], r: Rect) {
                 r.w as usize * 4,
             );
 
-            for px in row.chunks_exact_mut(4) {
+            for px in row.as_chunks_mut::<4>().0 {
                 px.copy_from_slice(&colour);
             }
         }

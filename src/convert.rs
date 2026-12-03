@@ -102,7 +102,7 @@ fn upsample_rows<const L: usize>(
         j += 1;
     }
 
-    if height % 2 == 0 && row_end == height {
+    if height.is_multiple_of(2) && row_end == height {
         let last = height.div_ceil(2) - 1;
 
         lone_row::<L>(
@@ -138,10 +138,23 @@ fn dispatch_alpha_rows(
     to: usize,
 ) {
     for y in from..to {
-        dispatch(
-            dst.row_mut(y as i32, 0, 4 * width),
-            alpha.row(y as i32, 0, width),
-        );
+        let pixels = dst.row_mut(y as i32, 0, 4 * width);
+        let weights = alpha.row(y as i32, 0, width);
+        // Colour conversion already wrote 255 to alpha. Dispatch the spans
+        // between opaque runs while these rows are still in the cache.
+        let mut start = 0;
+        for (i, group) in weights.as_chunks::<32>().0.iter().enumerate() {
+            if *group == [255; 32] {
+                let end = i * 32;
+                if start < end {
+                    dispatch(&mut pixels[4 * start..4 * end], &weights[start..end]);
+                }
+                start = end + 32;
+            }
+        }
+        if start < width {
+            dispatch(&mut pixels[4 * start..], &weights[start..]);
+        }
     }
 }
 
@@ -275,7 +288,17 @@ fn packed_rows_span(
     by_layout!(layout, run);
 
     if let (Some(alpha), Some(dispatch)) = (&src.a, dsp.alpha_dispatcher(layout)) {
-        dispatch_alpha_rows(dispatch, dst, alpha, width, first, row_end);
+        // At an even partial end, the last row has alpha but its bilinear
+        // colour still needs the next chroma row. Write even its opaque spans.
+        let deferred = row_end < height && row_end.is_multiple_of(2);
+        let ready = row_end - usize::from(deferred);
+        dispatch_alpha_rows(dispatch, dst, alpha, width, first, ready);
+        if deferred {
+            dispatch(
+                dst.row_mut(ready as i32, 0, 4 * width),
+                alpha.row(ready as i32, 0, width),
+            );
+        }
     }
 }
 
@@ -732,15 +755,60 @@ pub fn argb_to_yuva(
     let chroma = width.div_ceil(2);
     let stride = argb.stride();
     let mut row = row_start;
+    // A repeated band in a lossless image can reuse all four converted planes.
+    // Keep an early row for each sampled pixel hash, then follow the distance
+    // of the last match. The hash only proposes a row; compare both full rows.
+    let mut anchors = [-1; 64];
+    let mut distance = 2;
 
     while row < row_end {
         let pair = row + 1 < row_end;
         let span = if pair { 4 * width + stride } else { 4 * width };
         let src = argb.row(row, 0, span);
-        let [y, u, v, _] = dst;
+        let [y, u, v, a] = dst;
 
+        if pair && width >= 64 && row_end - row_start >= 8 {
+            let sample = u32::from_ne_bytes(src.as_chunks::<4>().0[0]);
+            let anchor =
+                &mut anchors[(sample.wrapping_mul(0x9e37_79b9) >> 26) as usize];
+            let known = *anchor;
+            if known < 0 {
+                *anchor = row;
+            }
+            let matches = |&prior: &i32| {
+                if prior < row_start {
+                    return false;
+                }
+                let other = argb.row(prior, 0, span);
+                src[..4 * width] == other[..4 * width]
+                    && src[stride..] == other[stride..]
+            };
+            if let Some(prior) = [row - distance, known].into_iter().find(matches) {
+                let copy = |plane: &mut PlaneMut<'_>, from, to, len| {
+                    let (source, dest) = plane.row_pair_mut(from, to, 0, len);
+                    dest.copy_from_slice(source);
+                };
+                for dy in 0..2 {
+                    copy(y, prior + dy, row + dy, width);
+                    if want_alpha {
+                        copy(a, prior + dy, row + dy, width);
+                    }
+                }
+                copy(u, prior >> 1, row >> 1, chroma);
+                copy(v, prior >> 1, row >> 1, chroma);
+                distance = row - prior;
+                row += 2;
+                continue;
+            }
+        }
         (dsp.argb_to_y)(y.row_mut(row, 0, width), &src[..4 * width]);
+        if want_alpha {
+            extract_alpha(a.row_mut(row, 0, width), &src[..4 * width]);
+        }
         if pair {
+            if want_alpha {
+                extract_alpha(a.row_mut(row + 1, 0, width), &src[stride..]);
+            }
             (dsp.argb_to_y)(y.row_mut(row + 1, 0, width), &src[stride..]);
         }
         (dsp.argb_to_uv)(
@@ -752,13 +820,6 @@ pub fn argb_to_yuva(
             want_alpha,
         );
         row += 2;
-    }
-
-    if !want_alpha {
-        return;
-    }
-    for row in row_start..row_end {
-        extract_alpha(dst[3].row_mut(row, 0, width), argb.row(row, 0, 4 * width));
     }
 }
 
@@ -786,6 +847,57 @@ mod tests {
     use super::*;
     use crate::image::Format;
     use crate::picture::Buffer;
+
+    #[test]
+    fn repeated_planar_bands_match_individual_row_pairs() {
+        let (width, height) = (65usize, 23i32);
+        let stride = width * 4 + 9;
+        let mut pixels = vec![0u8; height as usize * stride];
+        for (y, row) in pixels.chunks_exact_mut(stride).enumerate() {
+            for (x, value) in row[..4 * width].iter_mut().enumerate() {
+                *value = (x * 17 + (y % 6) * 31) as u8;
+            }
+            row[4 * width..].fill(y as u8);
+        }
+        // One band shares its lead pixel and top row with the cached band.
+        pixels[15 * stride + 4 * width - 1] ^= 255;
+        let src = PlaneRef::borrowed(&pixels, stride);
+        let dsp = YuvDsp::new();
+        for alpha in [true, false] {
+            let mut full = Buffer::default();
+            let mut pairs = Buffer::default();
+            for buf in [&mut full, &mut pairs] {
+                buf.alloc_planar(width as i32, height, true).unwrap();
+            }
+            argb_to_yuva(
+                &dsp,
+                full.frame_mut().planes_mut(),
+                &src,
+                alpha,
+                width,
+                2,
+                height,
+            );
+            for row in (2..height).step_by(2) {
+                argb_to_yuva(
+                    &dsp,
+                    pairs.frame_mut().planes_mut(),
+                    &src,
+                    alpha,
+                    width,
+                    row,
+                    (row + 2).min(height),
+                );
+            }
+            for p in 0..4 {
+                let actual = full.frame();
+                let expected = pairs.frame();
+                for y in 0..actual.rows(p) {
+                    assert_eq!(actual.row(p, y), expected.row(p, y));
+                }
+            }
+        }
+    }
 
     #[test]
     fn filtered_chroma_handles_edges_layouts_and_disjoint_bands() {
@@ -917,6 +1029,7 @@ mod tests {
 
         src.alloc_planar(w as i32, h as i32, true).unwrap();
         for y in 0..h as i32 {
+            src.frame_mut().row(3, y).fill(255);
             for (x, p) in src.frame_mut().row(0, y).iter_mut().enumerate() {
                 *p = (x as u8).wrapping_mul(7).wrapping_add(y as u8);
             }
@@ -933,7 +1046,7 @@ mod tests {
                 y: f.plane[0],
                 u: f.plane[1],
                 v: f.plane[2],
-                a: None,
+                a: Some(f.plane[3]),
             }
         }
 
@@ -974,6 +1087,16 @@ mod tests {
                 end,
                 1,
             );
+            if end < h && end.is_multiple_of(2) {
+                // Bilinear colour waits for the next row, but this row's alpha is ready.
+                assert!(split
+                    .frame()
+                    .row(0, end as i32 - 1)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|p| p[0] == 255));
+            }
             at = end;
         }
 
@@ -1084,7 +1207,7 @@ mod tests {
 
         argb.alloc_argb(8, 4).unwrap();
         for y in 0..4 {
-            for px in argb.frame_mut().row(0, y).chunks_exact_mut(4) {
+            for px in argb.frame_mut().row(0, y).as_chunks_mut::<4>().0 {
                 px.copy_from_slice(&[255, 128, 128, 128]);
             }
         }
@@ -1124,7 +1247,7 @@ mod tests {
             4,
             1,
         );
-        for px in back.frame().row(0, 0).chunks_exact(4) {
+        for px in back.frame().row(0, 0).as_chunks::<4>().0 {
             assert_eq!(px[0], 255);
             for &c in &px[1..] {
                 assert!(c.abs_diff(128) <= 2, "{c}");

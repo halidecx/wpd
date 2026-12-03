@@ -75,7 +75,7 @@ impl FilterDsp {
         let mut table = Self::scalar();
 
         #[cfg(feature = "asm")]
-        crate::asm::filters::init(&mut table, crate::cpu::flags());
+        crate::simd::filters::init(&mut table, crate::cpu::flags());
         table
     }
 }

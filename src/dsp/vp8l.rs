@@ -63,6 +63,7 @@ const fn clamped_add_sub_half(c0: u32, c1: u32, c2: u32) -> u32 {
 
 const BLACK: u32 = u32::from_ne_bytes([0xFF, 0x00, 0x00, 0x00]);
 
+#[inline(always)]
 pub fn pred_add_0(out: &mut [u32]) {
     for o in out.iter_mut() {
         *o = add_pixels(*o, BLACK);
@@ -72,14 +73,13 @@ pub fn pred_add_0(out: &mut [u32]) {
 // Keep channel addition in byte lanes; packed u32 masks obscure it from LLVM.
 #[inline]
 fn add_bytes(out: &mut [u8], upper: &[u8]) {
-    let mut blocks = out.chunks_exact_mut(32);
-    for (o, t) in blocks.by_ref().zip(upper.chunks_exact(32)) {
+    let (blocks, mut out) = out.as_chunks_mut::<32>();
+    for (o, t) in blocks.iter_mut().zip(upper.as_chunks::<32>().0) {
         for i in 0..32 {
             o[i] = o[i].wrapping_add(t[i]);
         }
     }
     let n = upper.len() / 32 * 32;
-    let mut out = blocks.into_remainder();
     let mut upper = &upper[n..];
     if out.len() >= 16 {
         for i in 0..16 {
@@ -88,25 +88,31 @@ fn add_bytes(out: &mut [u8], upper: &[u8]) {
         out = &mut out[16..];
         upper = &upper[16..];
     }
-    for (o, t) in out.chunks_exact_mut(4).zip(upper.chunks_exact(4)) {
+    for (o, t) in out
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(upper.as_chunks::<4>().0)
+    {
         for i in 0..4 {
             o[i] = o[i].wrapping_add(t[i]);
         }
     }
 }
 
-#[inline]
+#[inline(always)]
 pub fn pred_add_2(out: &mut [u32], upper: &[u32], _left: u32, _top_left: u32) {
     let n = out.len().min(upper.len());
     add_bytes(out[..n].as_mut_bytes(), upper[..n].as_bytes());
 }
 
-#[inline]
+#[inline(always)]
 pub fn pred_add_3(out: &mut [u32], upper: &[u32], left: u32, top_left: u32) {
     assert!(upper.len() > out.len());
     pred_add_2(out, &upper[1..], left, top_left);
 }
 
+#[inline(always)]
 pub fn pred_add_1(out: &mut [u32], left: u32) {
     let mut l = left;
     for o in out.iter_mut() {
@@ -119,6 +125,7 @@ macro_rules! pred_add {
     ($(#[$doc:meta])* $name:ident, |$l:ident, $t:ident, $tl:ident| $expr:expr) => {
         $(#[$doc])*
         #[allow(unused_variables)]
+        #[inline(always)]
         pub fn $name(out: &mut [u32], upper: &[u32], left: u32, top_left: u32) {
             let mut l = left;
             let mut tl = top_left;
@@ -141,6 +148,7 @@ macro_rules! pred_add_tr {
      |$l:ident, $t:ident, $tl:ident, $tr:ident| $expr:expr) => {
         $(#[$doc])*
         #[allow(unused_variables)]
+        #[inline(always)]
         pub fn $name(out: &mut [u32], upper: &[u32], left: u32, top_left: u32) {
             assert!(upper.len() > out.len());
 
@@ -173,6 +181,7 @@ pred_add!(pred_add_11, |l, t, tl| select(t, l, tl));
 pred_add!(pred_add_12, |l, t, tl| clamped_add_sub_full(l, t, tl));
 pred_add!(pred_add_13, |l, t, tl| clamped_add_sub_half(l, t, tl));
 
+#[inline(always)]
 pub fn add_green(row: &mut [u32]) {
     for px in row {
         let mut b = px.to_ne_bytes();
@@ -183,28 +192,38 @@ pub fn add_green(row: &mut [u32]) {
     }
 }
 
+#[inline(always)]
 pub fn extract_green(dst: &mut [u8], src: &[u8]) {
-    for (d, s) in dst.iter_mut().zip(src.chunks_exact(4)) {
+    for (d, s) in dst.iter_mut().zip(src.as_chunks::<4>().0) {
         *d = s[2];
     }
 }
 
+#[inline(always)]
 pub fn map_color32_inplace(buf: &mut [u8], palette: &[u32]) {
     let palette = &palette[..256];
 
-    for p in buf.chunks_exact_mut(4) {
-        p.copy_from_slice(&palette[p[2] as usize].to_ne_bytes());
+    for p in buf.as_chunks_mut::<4>().0 {
+        let pixel = palette[p[2] as usize].to_ne_bytes();
+        p.copy_from_slice(&pixel);
     }
 }
 
+#[inline(always)]
 pub fn map_color32(dst: &mut [u8], src: &[u8], palette: &[u32]) {
     let palette = &palette[..256];
 
-    for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+    for (d, s) in dst
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(src.as_chunks::<4>().0)
+    {
         d.copy_from_slice(&palette[s[2] as usize].to_ne_bytes());
     }
 }
 
+#[inline(always)]
 pub fn blend_row_argb(dst: &mut [u8], src: &[u8]) {
     let bytes = dst.len().min(src.len()) & !3;
     let mut offset = 0;
@@ -225,8 +244,14 @@ pub fn blend_row_argb(dst: &mut [u8], src: &[u8]) {
     blend_row_argb_scalar(&mut dst[offset..], &src[offset..]);
 }
 
+#[inline(always)]
 fn blend_row_argb_scalar(dst: &mut [u8], src: &[u8]) {
-    for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+    for (d, s) in dst
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(src.as_chunks::<4>().0)
+    {
         let src_alpha = u32::from(s[0]);
 
         if src_alpha == 255 {
@@ -249,8 +274,14 @@ fn blend_row_argb_scalar(dst: &mut [u8], src: &[u8]) {
     }
 }
 
+#[inline(always)]
 pub fn blend_row_argb_premult(dst: &mut [u8], src: &[u8]) {
-    for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+    for (d, s) in dst
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(src.as_chunks::<4>().0)
+    {
         if s[0] == 255 {
             d.copy_from_slice(s);
             continue;
@@ -269,6 +300,7 @@ fn color_delta(pred: i16, color: u8) -> u8 {
     (pred.wrapping_mul(i16::from(color as i8)) >> 5) as u8
 }
 
+#[inline(always)]
 pub fn color_row(row: &mut [u32], mult: u32) {
     let cp = mult.to_ne_bytes();
     let green_to_red = i16::from(cp[3] as i8);
@@ -287,6 +319,7 @@ pub fn color_row(row: &mut [u32], mult: u32) {
     }
 }
 
+#[inline(always)]
 pub fn map_color32_pixels(row: &mut [u32], palette: &[u32]) {
     let palette = &palette[..256];
 
@@ -297,6 +330,7 @@ pub fn map_color32_pixels(row: &mut [u32], palette: &[u32]) {
 
 /// Expands an alpha image's palette indices packed two to a byte, the
 /// first pixel in the low nibble: `dst` from `src[..dst.len().div_ceil(2)]`.
+#[inline(always)]
 pub fn expand_alpha_nibbles(dst: &mut [u8], src: &[u8], palette: &[u8; 16]) {
     for (x, o) in dst.iter_mut().enumerate() {
         *o = palette[usize::from(src[x / 2] >> (x % 2 * 4)) & 15];
@@ -323,6 +357,7 @@ fn clip_u8(v: i32) -> u8 {
 macro_rules! pred_green {
     ($name:ident, |$l:ident, $t:ident, $tl:ident, $tr:ident, $g:ident| $px:expr) => {
         #[allow(unused_variables)]
+        #[inline(always)]
         pub fn $name(row: &mut [u8], above: &[u8], res: &[u32]) {
             let n = res.len();
             let (left, out) = row.split_at_mut(1);
@@ -355,6 +390,7 @@ const GREEN_CHUNK: usize = 64;
 macro_rules! pred_green_avg {
     ($name:ident, $shift:literal, |$t:ident, $tl:ident, $tr:ident, $g:ident| $rest:expr) => {
         #[allow(unused_variables)]
+        #[inline(always)]
         pub fn $name(row: &mut [u8], above: &[u8], res: &[u32]) {
             let n = res.len();
             let (left, out) = row.split_at_mut(1);
@@ -441,6 +477,7 @@ fn pred_green_window(
 pred_green!(pred_green_0, |l, t, tl, tr, g| g);
 
 /// Left only, so `above` is not read and may be empty.
+#[inline(always)]
 pub fn pred_green_1(row: &mut [u8], _above: &[u8], res: &[u32]) {
     let n = res.len();
     let (left, out) = row.split_at_mut(1);
@@ -472,6 +509,7 @@ pred_green_avg!(pred_green_10, 2, |t, tl, tr, g| u16::from(tl)
 
 /// Top if the left pixel is no further from the top left than top is,
 /// else left.
+#[inline(always)]
 pub fn pred_green_11(row: &mut [u8], above: &[u8], res: &[u32]) {
     pred_green_window(
         row,
@@ -488,6 +526,7 @@ pub fn pred_green_11(row: &mut [u8], above: &[u8], res: &[u32]) {
 
 /// Left plus top less top left, clamped: the window is where it needs no
 /// clamping, and outside it only one of the bounds can be crossed.
+#[inline(always)]
 pub fn pred_green_12(row: &mut [u8], above: &[u8], res: &[u32]) {
     pred_green_window(
         row,
@@ -543,10 +582,12 @@ pub struct Vp8lDsp {
     pub expand_alpha_nibbles: Option<ExpandAlphaFn>,
 }
 
+#[inline(always)]
 fn plane_pred_0(plane: &mut [u32], out: usize, _up: usize, n: usize) {
     pred_add_0(&mut plane[out..out + n]);
 }
 
+#[inline(always)]
 fn plane_pred_1(plane: &mut [u32], out: usize, _up: usize, n: usize) {
     if n == 0 {
         return;
@@ -558,6 +599,7 @@ fn plane_pred_1(plane: &mut [u32], out: usize, _up: usize, n: usize) {
 
 macro_rules! plane_pred {
     ($name:ident, $kernel:ident, $l:literal, $tl:literal) => {
+        #[inline(always)]
         fn $name(plane: &mut [u32], out: usize, up: usize, n: usize) {
             if n == 0 {
                 return;
@@ -571,6 +613,7 @@ macro_rules! plane_pred {
     };
 }
 
+#[inline(always)]
 fn plane_pred_top<const SHIFT: usize>(
     plane: &mut [u32],
     out: usize,
@@ -585,6 +628,7 @@ fn plane_pred_top<const SHIFT: usize>(
     pred_add_2(&mut tail[..n], &upper[SHIFT..SHIFT + n], 0, 0);
 }
 
+#[inline(always)]
 fn plane_pred_4(plane: &mut [u32], out: usize, up: usize, n: usize) {
     if n == 0 {
         return;
@@ -654,7 +698,7 @@ impl Vp8lDsp {
         let mut table = Self::scalar();
 
         #[cfg(feature = "asm")]
-        crate::asm::vp8l::init(&mut table, crate::cpu::flags());
+        crate::simd::vp8l::init(&mut table, crate::cpu::flags());
         table
     }
 }
@@ -664,6 +708,65 @@ impl Default for Vp8lDsp {
         Self::new()
     }
 }
+
+pub trait LosslessOps: super::Platform {
+    fn green_select(row: &mut [u8], above: &[u8], res: &[u32]) {
+        pred_green_11(row, above, res)
+    }
+    fn green_left(row: &mut [u8], res: &[u32]) {
+        pred_green_1(row, &[], res);
+    }
+    fn blend<const PRE: bool>(dst: &mut [u8], src: &[u8]) {
+        if PRE {
+            blend_row_argb_premult(dst, src)
+        } else {
+            blend_row_argb(dst, src)
+        }
+    }
+    fn nonlinear<const MODE: usize>(
+        out: &mut [u32],
+        upper: &[u32],
+        left: u32,
+        tl: u32,
+    ) {
+        match MODE {
+            11 => pred_add_11(out, upper, left, tl),
+            12 => pred_add_12(out, upper, left, tl),
+            13 => pred_add_13(out, upper, left, tl),
+            _ => unreachable!(),
+        }
+    }
+    fn pair<const MODE: usize>(
+        out: &mut [u32],
+        below: &mut [u32],
+        upper: &[u32],
+        seeds: [u32; 3],
+    ) {
+        Self::nonlinear::<MODE>(out, upper, seeds[0], seeds[2]);
+        Self::nonlinear::<MODE>(below, out, seeds[1], seeds[0]);
+    }
+    fn palette(row: &mut [u8], palette: &[u32]) {
+        map_color32_inplace(row, palette);
+    }
+    fn green(row: &mut [u32]) {
+        add_green(row);
+    }
+    fn color(row: &mut [u32], mult: u32) {
+        color_row(row, mult);
+    }
+
+    #[inline(always)]
+    fn left(out: &mut [u32], seed: u32) {
+        pred_add_1(out, seed);
+    }
+
+    #[inline(always)]
+    fn alpha_indices(dst: &mut [u8], src: &[u8], palette: &[u8; 16]) {
+        expand_alpha_nibbles(dst, src, palette);
+    }
+}
+
+impl LosslessOps for super::Scalar {}
 
 #[cfg(test)]
 mod tests {
@@ -686,7 +789,9 @@ mod tests {
                         seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                         *v = (seed >> 24) as u8;
                     }
-                    for (i, pixel) in source.chunks_exact_mut(4).enumerate() {
+                    for (i, pixel) in
+                        source.as_chunks_mut::<4>().0.iter_mut().enumerate()
+                    {
                         pixel[0] = if i == partial {
                             1 + (seed % 254) as u8
                         } else if mask & (1 << (i % 4)) != 0 {

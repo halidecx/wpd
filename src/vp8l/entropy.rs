@@ -369,18 +369,24 @@ fn resolve<'a>(
 }
 
 pub fn decode_pixels(args: Args<'_, '_>) -> Result<Status> {
-    // Most images have no fused tables, and their bulk loop does not look
-    // for one at every pixel.
-    let fused = args.groups.iter().any(|hg| hg.fused.is_some());
+    crate::cpu::decoder_kernel(
+        #[inline(always)]
+        || {
+            // Most images have no fused tables, and their bulk loop does not look
+            // for one at every pixel.
+            let fused = args.groups.iter().any(|hg| hg.fused.is_some());
 
-    match (args.resumable, fused) {
-        (true, true) => run::<true, true>(args),
-        (true, false) => run::<true, false>(args),
-        (false, true) => run::<false, true>(args),
-        (false, false) => run::<false, false>(args),
-    }
+            match (args.resumable, fused) {
+                (true, true) => run::<true, true>(args),
+                (true, false) => run::<true, false>(args),
+                (false, true) => run::<false, true>(args),
+                (false, false) => run::<false, false>(args),
+            }
+        },
+    )
 }
 
+#[inline(always)]
 fn run<const RESUMABLE: bool, const FUSED: bool>(args: Args<'_, '_>) -> Result<Status> {
     let Args {
         gb,

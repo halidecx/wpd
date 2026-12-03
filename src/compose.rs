@@ -1,6 +1,6 @@
 /*! Composing a macroblock-edge loop filter out of single-edge kernels.
  *
- * The assembly table (`crate::asm::vp8`) and the C ABI table
+ * The assembly table (`crate::simd::vp8`) and the C ABI table
  * (`wpd_capi::dsp::vp8`) both need this over raw pointers, differing only in
  * which single-edge function they hand it, so the composition lives here once
  * rather than in each of them.
@@ -21,11 +21,11 @@ macro_rules! composed_mb_at {
 /// edge and an inner kernel on the subblock edges 4, 8 and 12 samples in.
 #[macro_export]
 macro_rules! composed_mb {
-    (simple $vis:vis $name:ident, $dir:ident, $edge:expr) => {
+    (simple $vis:vis $name:ident $(<$b:ident : $bound:path>)?, $dir:ident, $edge:expr) => {
         /// # Safety
         /// `dst` must point at a 16x16 macroblock edge in a plane of `stride`,
         /// valid for every sample the kernel touches at it and 4, 8 and 12 in.
-        $vis unsafe extern "C" fn $name(
+        $vis unsafe extern "C" fn $name $(<$b: $bound>)?(
             dst: *mut u8,
             stride: isize,
             mbedge_lim: ::std::ffi::c_int,
@@ -44,12 +44,12 @@ macro_rules! composed_mb {
             }
         }
     };
-    (luma $vis:vis $name:ident, $dir:ident, $edge:expr, $inner:expr) => {
+    (luma $vis:vis $name:ident $(<$b:ident : $bound:path>)?, $dir:ident, $edge:expr, $inner:expr) => {
         /// # Safety
         /// `dst` must point at a 16x16 luma macroblock edge in a plane of
         /// `stride`, valid for every sample the kernels touch at it and 4, 8
         /// and 12 in.
-        $vis unsafe extern "C" fn $name(
+        $vis unsafe extern "C" fn $name $(<$b: $bound>)?(
             dst: *mut u8,
             stride: isize,
             mbedge_e: ::std::ffi::c_int,
@@ -76,12 +76,12 @@ macro_rules! composed_mb {
             }
         }
     };
-    (chroma $vis:vis $name:ident, $dir:ident, $edge:expr, $inner:expr) => {
+    (chroma $vis:vis $name:ident $(<$b:ident : $bound:path>)?, $dir:ident, $edge:expr, $inner:expr) => {
         /// # Safety
         /// `dst_u` and `dst_v` must point at 8x8 chroma block edges in planes
         /// of `stride`, valid for every sample the kernels touch at them and 4
         /// in.
-        $vis unsafe extern "C" fn $name(
+        $vis unsafe extern "C" fn $name $(<$b: $bound>)?(
             dst_u: *mut u8,
             dst_v: *mut u8,
             stride: isize,

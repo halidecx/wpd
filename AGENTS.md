@@ -6,10 +6,8 @@ A fast WebP decoder.
 
 - Comments are fine anywhere; write them where they say something the code
   cannot say for itself
-- No intrinsics; you may add them to test performance, but they should
-  ultimately be re-written to handwritten assembly that matches or exceeds their
-  performance
-- Every assembly addition should have a checkasm test
+- Use `fearless_simd` for SIMD kernels
+- Every SIMD addition should have a checkasm test
 - dav1d is the gold standard for decoder libraries; reference a dav1d checkout
   when you need to do research
 - Run stylecheck after finishing changes
@@ -52,7 +50,7 @@ Test scripts:
 ./scripts/bench.sh      # performance, wpd vs libwebpdec vs image-webp
 ./scripts/cmpbench.sh   # performance, old vs new wpd
 ./scripts/md5check.sh   # correctness, old vs new wpd
-./scripts/testdata.sh   # asm vs fallback E2E correctness
+./scripts/testdata.sh   # SIMD vs fallback E2E correctness
 ./scripts/fuzz.sh       # robustness, damaged input under sanitizers
 cargo +nightly fuzz run container|vp8l|vp8|e2e  # coverage-guided; e2e is the driver
 ./scripts/animcheck.sh  # correctness, bit-exact argb, wpd vs libwebp

@@ -297,18 +297,18 @@ enum Run {
 
 /// Whether a run of alphas is all opaque, and whether any of it is not clear.
 fn run_alpha(alpha: &[u8]) -> (bool, bool) {
-    let mut runs = alpha.chunks_exact(RUN);
+    let (runs, tail) = alpha.as_chunks::<RUN>();
     let (mut all, mut any) = (true, false);
 
     /* A byte-wise AND and OR are not vectorised; one wide word is a load and
      * a compare. */
-    for run in &mut runs {
-        let word = u128::from_ne_bytes(run.try_into().unwrap_or_default());
+    for run in runs {
+        let word = u128::from_ne_bytes(*run);
 
         all &= word == u128::MAX;
         any |= word != 0;
     }
-    for &a in runs.remainder() {
+    for &a in tail {
         all &= a == 0xff;
         any |= a != 0;
     }
@@ -419,7 +419,7 @@ pub fn blend_row_uv<const ROWS: usize>(
         .min(dst_v.len())
         .min(src_u.len())
         .min(src_v.len());
-    let full = if width % 2 == 0 {
+    let full = if width.is_multiple_of(2) {
         n
     } else {
         n.saturating_sub(1)

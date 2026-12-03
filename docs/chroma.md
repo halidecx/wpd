@@ -163,11 +163,10 @@ Each conversion band stores horizontal results for four rows per chroma plane in
 mode 2. Mode 3 stores results for ten rows per chroma plane. The required memory
 increases with image width. The decoder processes each source row once per band.
 
-Modes 2 and 3 have handwritten NEON and AVX2 assembly for horizontal
-interpolation and all five RGB layouts. When assembly is not available, these
-modes use scalar code. During stream decoding, mode 2 waits for two future
-chroma rows. Mode 3 waits for five future chroma rows. These conditions can
-delay output by four or ten luma rows, respectively.
+Modes 2 and 3 use the selected SIMD backend for horizontal interpolation and the
+five RGB layouts. During stream decoding, mode 2 waits for two future chroma
+rows. Mode 3 waits for five future chroma rows. These conditions can delay
+output by four or ten luma rows, respectively.
 
 ## Repeat the tests
 
