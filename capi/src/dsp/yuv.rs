@@ -295,8 +295,23 @@ row_tramp!(dispatch_alpha_first_c, dispatch_alpha_first, 4, 1);
 row_tramp!(dispatch_alpha_last_c, dispatch_alpha_last, 4, 1);
 row_tramp!(pack_rgba_c, pack_rgba, 4, 4);
 row_tramp!(pack_bgra_c, pack_bgra, 4, 4);
-row_tramp!(pack_rgb_c, pack_rgb, 3, 4);
-row_tramp!(pack_bgr_c, pack_bgr, 3, 4);
+unsafe extern "C" fn pack_24_c<B: k::YuvOps, const BGR: bool>(
+    dst: *mut u8,
+    src: *const u8,
+    n: c_int,
+) {
+    let Some(n) = count(n) else {
+        return;
+    };
+    // SAFETY: checkasm provides four readable and three writable bytes per pixel
+    // in disjoint rows.
+    unsafe {
+        B::pack_24::<BGR>(
+            slice::from_raw_parts_mut(dst, 3 * n),
+            slice::from_raw_parts(src, 4 * n),
+        );
+    }
+}
 unsafe extern "C" fn pack_16_c<B: k::YuvOps, const RGB565: bool, const SWAP: bool>(
     dst: *mut u8,
     src: *const u8,
@@ -479,8 +494,8 @@ impl WPDYUVDSP {
             dispatch_alpha_last: dispatch_alpha_last_c::<B>,
             pack_rgba: pack_rgba_c::<B>,
             pack_bgra: pack_bgra_c::<B>,
-            pack_rgb: pack_rgb_c::<B>,
-            pack_bgr: pack_bgr_c::<B>,
+            pack_rgb: pack_24_c::<B, false>,
+            pack_bgr: pack_24_c::<B, true>,
             pack_rgb565: pack_16_c::<B, true, false>,
             pack_rgba4444: pack_16_c::<B, false, false>,
             pack_bgr565: pack_16_c::<B, true, true>,

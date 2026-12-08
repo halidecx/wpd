@@ -72,6 +72,7 @@ impl Scratch {
 }
 
 pub struct Rescaler<'a> {
+    expansion: Vec<crate::dsp::rescale::ExpandBlock>,
     x_expand: bool,
     y_expand: bool,
     num_channels: usize,
@@ -112,7 +113,20 @@ impl<'a> Rescaler<'a> {
         let y_add = if y_expand { src_height - 1 } else { src_height };
         let y_sub = if y_expand { dst_height - 1 } else { dst_height };
 
+        let expansion = if x_expand
+            && num_channels == 1
+            && src_height >= 8
+            && dsp.planned_expand.is_some()
+        {
+            crate::dsp::rescale::ExpandBlock::plan(
+                src_width as usize,
+                dst_width as usize,
+            )
+        } else {
+            Vec::new()
+        };
         Rescaler {
+            expansion,
             x_expand,
             y_expand,
             num_channels,
@@ -182,7 +196,15 @@ impl<'a> Rescaler<'a> {
         let (irow, frow) = self.rows(work);
 
         if self.x_expand {
-            (self.dsp.import_row_expand)(frow, src, p);
+            if let Some(apply) = self
+                .dsp
+                .planned_expand
+                .filter(|_| !self.expansion.is_empty())
+            {
+                apply(frow, src, &self.expansion);
+            } else {
+                (self.dsp.import_row_expand)(frow, src, p);
+            }
         } else {
             (self.dsp.import_row_shrink)(frow, src, p);
         }
@@ -190,6 +212,30 @@ impl<'a> Rescaler<'a> {
             accumulate(irow, frow);
         }
         self.y_accum -= self.y_sub;
+    }
+
+    fn export_one(&self, work: &mut [u32], out: &mut [u8]) {
+        let (irow, frow) = self.rows(work);
+
+        if self.y_expand {
+            let p = ExportExpand {
+                y_accum: self.y_accum,
+                y_sub: self.y_sub as u32,
+                fy_scale: self.fy_scale,
+            };
+
+            (self.dsp.export_row_expand)(out, irow, frow, p);
+        } else if self.fxy_scale != 0 {
+            let p = ExportShrink {
+                y_accum: self.y_accum,
+                fy_scale: self.fy_scale,
+                fxy_scale: self.fxy_scale,
+            };
+
+            (self.dsp.export_row_shrink)(out, irow, frow, p);
+        } else {
+            export_row_direct(out, irow);
+        }
     }
 
     pub fn export(&mut self, work: &mut [u32], dst: &mut PlaneMut<'_>) {
@@ -225,30 +271,64 @@ impl<'a> Rescaler<'a> {
 
         while !self.wants_row() {
             let out = dst.row_mut(self.dst_y, 0, width);
-            let (irow, frow) = self.rows(work);
-
-            if self.y_expand {
-                let p = ExportExpand {
-                    y_accum: self.y_accum,
-                    y_sub: self.y_sub as u32,
-                    fy_scale: self.fy_scale,
-                };
-
-                (self.dsp.export_row_expand)(out, irow, frow, p);
-            } else if self.fxy_scale != 0 {
-                let p = ExportShrink {
-                    y_accum: self.y_accum,
-                    fy_scale: self.fy_scale,
-                    fxy_scale: self.fxy_scale,
-                };
-
-                (self.dsp.export_row_shrink)(out, irow, frow, p);
-            } else {
-                export_row_direct(out, irow);
-            }
+            self.export_one(work, out);
             self.y_accum += self.y_add;
             self.dst_y += 1;
         }
+    }
+}
+
+/// Scales one plane a row at a time, so packed output can consume all
+/// its component rows before they leave cache.
+pub(crate) struct PlaneRows<'a> {
+    scaler: Rescaler<'a>,
+    src: PlaneRef<'a>,
+    input_y: i32,
+    work: &'a mut [u32],
+    row: &'a mut [u8],
+    repeat: bool,
+}
+impl<'a> PlaneRows<'a> {
+    pub(crate) fn new(
+        dsp: &'a RescaleDsp,
+        scratch: &'a mut Scratch,
+        src: PlaneRef<'a>,
+        input: (i32, i32),
+        output: (i32, i32),
+    ) -> Result<Self> {
+        scratch
+            .grow(output.0, output.0, 1)
+            .map_err(|_| Error::TooLarge)?;
+        let (work, row) = scratch.split();
+        let scaler = Rescaler::new(dsp, work, input.0, input.1, output.0, output.1, 1);
+        Ok(Self {
+            scaler,
+            src,
+            work,
+            row: &mut row[..output.0 as usize],
+            input_y: 0,
+            repeat: false,
+        })
+    }
+    pub(crate) fn next(&mut self) -> &[u8] {
+        let r = &mut self.scaler;
+        let mut imported = false;
+        while r.wants_row() {
+            r.import_row(self.work, self.src.row(self.input_y, 0, r.src_width));
+            self.input_y += 1;
+            imported = true;
+        }
+        if imported {
+            let (i, f) = r.rows(self.work);
+            self.repeat =
+                r.y_expand && r.y_accum + r.y_add <= 0 && (r.y_add == 0 || i == f);
+        }
+        if imported || !self.repeat {
+            r.export_one(self.work, self.row);
+        }
+        r.y_accum += r.y_add;
+        r.dst_y += 1;
+        self.row
     }
 }
 

@@ -451,27 +451,37 @@ static void check_color_row(WPDLosslessDSP *dsp) {
     declare_func(void, uint32_t *, const uint32_t *, int, uint32_t);
 
     if (check_func(dsp->color_row, "color_row")) {
-        for (size_t i = 0; i < sizeof(lengths) / sizeof(*lengths); i++) {
-            const int      n    = lengths[i];
-            const uint32_t mult = (uint32_t)rnd();
+        for (size_t i = 0; i < sizeof(lengths) / sizeof(*lengths); i++)
+            for (int pass = 0; pass < 3; pass++) {
+                const int n          = lengths[i];
+                uint8_t   weights[4] = {(uint8_t)rnd(),
+                                        (uint8_t)rnd(),
+                                        (uint8_t)rnd(),
+                                        (uint8_t)rnd()};
+                if (pass == 1)
+                    weights[1] = 0;
+                if (pass == 2)
+                    weights[2] = weights[3] = 0;
+                uint32_t mult;
+                memcpy(&mult, weights, sizeof(mult));
 
-            for (int x = 0; x < BUF_PIXELS; x++) {
-                src[x]  = (uint32_t)rnd();
-                dst0[x] = dst1[x] = (uint32_t)rnd();
+                for (int x = 0; x < BUF_PIXELS; x++) {
+                    src[x]  = (uint32_t)rnd();
+                    dst0[x] = dst1[x] = (uint32_t)rnd();
+                }
+
+                call_ref(dst0, src, n, mult);
+                call_new(dst1, src, n, mult);
+                if (memcmp(dst0, dst1, sizeof(dst0)))
+                    fail();
+
+                memcpy(dst0, src, sizeof(dst0));
+                memcpy(dst1, src, sizeof(dst1));
+                call_ref(dst0, dst0, n, mult);
+                call_new(dst1, dst1, n, mult);
+                if (memcmp(dst0, dst1, sizeof(dst0)))
+                    fail();
             }
-
-            call_ref(dst0, src, n, mult);
-            call_new(dst1, src, n, mult);
-            if (memcmp(dst0, dst1, sizeof(dst0)))
-                fail();
-
-            memcpy(dst0, src, sizeof(dst0));
-            memcpy(dst1, src, sizeof(dst1));
-            call_ref(dst0, dst0, n, mult);
-            call_new(dst1, dst1, n, mult);
-            if (memcmp(dst0, dst1, sizeof(dst0)))
-                fail();
-        }
         bench_new(dst1, src, MAX_PIXELS, 0x00204060u);
     }
 }

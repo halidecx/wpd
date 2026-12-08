@@ -231,10 +231,14 @@ mod imp {
 
             let pos = self.c.bits;
             let split = self.split(prob);
-            let value = (self.c.value >> pos) as u32;
-            let bit = u32::from(value >= split);
+            // Keep the reference coder's 32-bit comparison window even when a
+            // malformed partition leaves the code above the range. Both shifts
+            // can run together, and the high interval reuses the cutoff.
+            let cutoff = u64::from(split) << pos;
+            let bit =
+                u32::from((self.c.value & (u64::from(u32::MAX) << pos)) >= cutoff);
             let range = if bit != 0 {
-                self.c.value -= u64::from(split) << pos;
+                self.c.value -= cutoff;
                 self.width() - split
             } else {
                 split

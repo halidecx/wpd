@@ -23,7 +23,9 @@ static const struct {
                     {2, 257},
                     {35, 512},
                     {9, 17},
+                    {16, 17},
                     {16, 80},
+                    {160, 512},
                     {31, 32},
                     {33, 100},
                     {64, 65},
@@ -95,7 +97,7 @@ static void check_import(rescale_import_row_func func, const char *name,
                         frow0, frow1, (4 * MAX_OUT + GUARD) * sizeof(*frow0)))
                     fail();
             }
-        {
+        if (strcmp(name, "rescale_import_planned") != 0) {
             /* The shrink kernels only take x_add <= x_sub << 7, so a bench
              * ratio past 128:1 would time the scalar fallback instead. */
             const int      sw    = expand ? 100 : 512;
@@ -203,6 +205,7 @@ void checkasm_check_rescaler(void) {
     WPDRESCALEDSP dsp;
 
     wpd_rescale_dsp_init(&dsp);
+    check_import(dsp.import_planned, "rescale_import_planned", 1);
     check_import(dsp.import_row_expand, "rescale_import_expand", 1);
     check_import(dsp.import_row_shrink, "rescale_import_shrink", 0);
     report("import_row");

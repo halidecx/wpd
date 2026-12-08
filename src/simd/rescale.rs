@@ -98,6 +98,33 @@ fn expand_plane<S: Simd>(s: S, dst: &mut [u32], src: &[u8], p: Import) {
     }
 }
 
+pub fn expand_planned<S: Backend>(
+    dst: &mut [u32],
+    src: &[u8],
+    plan: &[scalar::ExpandBlock],
+) {
+    use fearless_simd::{i16x16, u8x16};
+    let s = S::detected();
+    s.vectorize(
+        #[inline(always)]
+        || {
+            for (i, block) in plan.iter().enumerate() {
+                let samples =
+                    u8x16::from_slice(s, &src[block.source..block.source + 16])
+                        .swizzle_dyn(u8x16::load_array_ref(s, &block.indices));
+                let (lo, hi) = samples.widen();
+                let sum = lo
+                    .combine(hi)
+                    .bitcast::<i16x16<S>>()
+                    .pairwise_dot_product(i16x16::load_array_ref(s, &block.weights));
+                let start = (i * 8).min(dst.len() - 8);
+                sum.bitcast::<u32x8<S>>()
+                    .store_slice(&mut dst[start..start + 8]);
+            }
+        },
+    );
+}
+
 pub fn import_row_expand<S: Backend>(dst: &mut [u32], src: &[u8], p: Import) {
     if p.num_channels == 1
         && p.dst_width > 1
@@ -328,6 +355,7 @@ pub fn export_row_shrink<S: Backend>(
 
 pub fn init(dsp: &mut RescaleDsp, flags: CpuFlags) {
     if let Some(table) = crate::with_simd_backend!(flags, |S| RescaleDsp {
+        planned_expand: S::BYTE_SHUFFLE.then_some(expand_planned::<S>),
         import_row_expand: import_row_expand::<S>,
         import_row_shrink: import_row_shrink::<S>,
         export_row_expand: export_row_expand::<S>,

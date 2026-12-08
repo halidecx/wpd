@@ -554,6 +554,37 @@ impl<'a> FrameMut<'a> {
         &mut self.plane[p].data[at..at + len]
     }
 
+    /// Apply a pointwise conversion to packed pixels. Dense rows can share
+    /// a vector loop and its tail; crop padding and flipped rows stay separate.
+    pub(crate) fn map_packed_rows(
+        &mut self,
+        src: &Frame<'_>,
+        rows: std::ops::Range<i32>,
+        mut convert: impl FnMut(&mut [u8], &[u8]),
+    ) {
+        let input = src.row_len(0);
+        let output = self.row_len(0);
+        if !src.flip && src.plane[0].stride == input && self.plane[0].stride == output {
+            // Keep both spans cache-resident for conversions followed by premultiplication.
+            let mut start = rows.start;
+            while start < rows.end {
+                let count = (rows.end - start).min(16);
+                let n = count as usize;
+                let p = &mut self.plane[0];
+                let at = p.at(start, 0);
+                convert(
+                    &mut p.data[at..at + n * output],
+                    src.plane[0].row(start, 0, n * input),
+                );
+                start += count;
+            }
+        } else {
+            for y in rows {
+                convert(self.row(0, y), src.row(0, y));
+            }
+        }
+    }
+
     pub fn row_pair(&mut self, a: usize, b: usize, y: i32) -> (&mut [u8], &mut [u8]) {
         assert!(a < b, "planes must be asked for in order");
 

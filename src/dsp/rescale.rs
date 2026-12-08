@@ -180,12 +180,68 @@ pub fn export_row_shrink(
     }
 }
 
+/// Eight adjacent destinations fit in one sixteen-byte source window during
+/// horizontal upsampling. All rows of a plane use the same window and weights.
+pub struct ExpandBlock {
+    pub(crate) source: usize,
+    pub(crate) indices: [u8; 16],
+    pub(crate) weights: [i16; 16],
+}
+
+impl ExpandBlock {
+    pub fn plan(src: usize, dst: usize) -> Vec<Self> {
+        let mut blocks = Vec::new();
+        if src < 16
+            || src >= dst
+            || dst > i16::MAX as usize + 1
+            || blocks.try_reserve_exact(dst.div_ceil(8)).is_err()
+        {
+            return blocks;
+        }
+        let den = dst - 1;
+        for start in (0..dst).step_by(8) {
+            // Overlap the final store so all eight lanes always lie in the row.
+            let x = start.min(dst - 8);
+            let mut rem = x * (src - 1);
+            let mut left = rem / den;
+            rem %= den;
+            let source = left.min(src - 16);
+            let mut block = Self {
+                source,
+                indices: [0; 16],
+                weights: [0; 16],
+            };
+            for (index, weight) in block
+                .indices
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .zip(block.weights.as_chunks_mut::<2>().0)
+            {
+                let relative = (left - source) as u8;
+                *index = [relative, (relative + 1).min(15)];
+                *weight = [(den - rem) as i16, rem as i16];
+                rem += src - 1;
+                if rem >= den {
+                    rem -= den;
+                    left += 1;
+                }
+            }
+            blocks.push(block);
+        }
+        blocks
+    }
+}
+
+pub type PlannedExpandFn = fn(&mut [u32], &[u8], &[ExpandBlock]);
+
 pub type ImportFn = fn(&mut [u32], &[u8], Import);
 pub type ExportExpandFn = fn(&mut [u8], &[u32], &[u32], ExportExpand);
 pub type ExportShrinkFn = fn(&mut [u8], &mut [u32], &[u32], ExportShrink);
 
 #[derive(Clone, Copy)]
 pub struct RescaleDsp {
+    pub planned_expand: Option<PlannedExpandFn>,
     pub import_row_expand: ImportFn,
     pub import_row_shrink: ImportFn,
     pub export_row_expand: ExportExpandFn,
@@ -195,6 +251,7 @@ pub struct RescaleDsp {
 impl RescaleDsp {
     pub const fn scalar() -> Self {
         RescaleDsp {
+            planned_expand: None,
             import_row_expand,
             import_row_shrink,
             export_row_expand,

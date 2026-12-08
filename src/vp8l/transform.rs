@@ -277,8 +277,19 @@ fn expand_palette_rows<const PPB: usize>(
 
             let out = &mut row[off + start * PPB..][..n * PPB];
 
-            for (group, &i) in out.as_chunks_mut::<PPB>().0.iter_mut().zip(&idx[..n]) {
-                group.copy_from_slice(&expand[usize::from(i)]);
+            let groups = out.as_chunks_mut::<PPB>().0;
+            let (blocks, tail) = groups.as_chunks_mut::<8>();
+            let (indices, rest) = idx[..n].as_chunks::<8>();
+            for (block, indices) in blocks.iter_mut().zip(indices) {
+                // Flat palette regions repeat the same packed group.
+                if *indices == [indices[0]; 8] {
+                    block.fill(expand[usize::from(indices[0])]);
+                } else {
+                    *block = indices.map(|i| expand[usize::from(i)]);
+                }
+            }
+            for (group, &i) in tail.iter_mut().zip(rest) {
+                *group = expand[usize::from(i)];
             }
             b = start;
         }

@@ -18,9 +18,9 @@ fn low_pixel<S: Simd>(p: u8x16<S>) -> u32 {
 
 #[inline(always)]
 fn distance<S: Simd>(a: u8x16<S>, b: u8x16<S>) -> fearless_simd::u32x4<S> {
-    let d = (a.max(b) - a.min(b)).bitcast::<fearless_simd::u32x4<S>>();
-    let pairs = (d & 0x00ff00ff) + ((d >> 8) & 0x00ff00ff);
-    (pairs & 0xffff) + (pairs >> 16)
+    (a.max(b) - a.min(b))
+        .pairwise_widening_add()
+        .pairwise_widening_add()
 }
 
 #[inline(always)]
@@ -165,6 +165,22 @@ fn color<S: Backend>(s: S, row: &mut [u32], mult: u32) {
     )
     .bitcast::<fearless_simd::i16x16<S>>();
     let (chunks, tail) = row.as_chunks_mut::<8>();
+    let add_blue = |px: fearless_simd::u8x32<S>| {
+        let red = (px.bitcast::<fearless_simd::u32x8<S>>() << 16)
+            .bitcast::<fearless_simd::i16x16<S>>()
+            >> 8;
+        let delta = ((red * (rb << 3)).bitcast::<fearless_simd::u32x8<S>>()
+            & 0xff000000)
+            .bitcast::<fearless_simd::u8x32<S>>();
+        px + delta
+    };
+    if gr == 0 && gb == 0 {
+        for chunk in chunks {
+            add_blue(fearless_simd::u8x32::from_slice(s, chunk.as_bytes()))
+                .store_slice(chunk.as_mut_bytes());
+        }
+        return k::color_row(tail, mult);
+    }
     for chunk in chunks {
         let px = fearless_simd::u8x32::from_slice(s, chunk.as_bytes());
         let g = px.bitcast::<fearless_simd::u32x8<S>>() & 0x00ff0000;
@@ -173,13 +189,8 @@ fn color<S: Backend>(s: S, row: &mut [u32], mult: u32) {
             & 0xff00ff00)
             .bitcast::<fearless_simd::u8x32<S>>();
         let px = px + correction;
-        let red = (px.bitcast::<fearless_simd::u32x8<S>>() << 16)
-            .bitcast::<fearless_simd::i16x16<S>>()
-            >> 8;
-        let blue_delta = ((red * (rb << 3)).bitcast::<fearless_simd::u32x8<S>>()
-            & 0xff000000)
-            .bitcast::<fearless_simd::u8x32<S>>();
-        (px + blue_delta).store_slice(chunk.as_mut_bytes());
+        let corrected = if rb == 0 { px } else { add_blue(px) };
+        corrected.store_slice(chunk.as_mut_bytes());
     }
     k::color_row(tail, mult);
 }

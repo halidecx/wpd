@@ -168,6 +168,46 @@ pub fn premultiply_packed<S: Backend, const FIRST: bool>(row: &mut [u8]) {
     );
 }
 
+pub fn pack_24<S: Backend, const BGR: bool>(dst: &mut [u8], src: &[u8]) {
+    let s = S::detected();
+    s.vectorize(
+        #[inline(always)]
+        || {
+            let scalar =
+                <crate::dsp::Scalar as crate::dsp::yuv::YuvOps>::pack_24::<BGR>;
+            if !S::BYTE_SHUFFLE {
+                return scalar(dst, src);
+            }
+            let indices = u8x16::load_array(
+                s,
+                if BGR {
+                    [3, 2, 1, 7, 6, 5, 11, 10, 9, 15, 14, 13, 0, 0, 0, 0]
+                } else {
+                    [1, 2, 3, 5, 6, 7, 9, 10, 11, 13, 14, 15, 0, 0, 0, 0]
+                },
+            );
+            let blocks = (dst.len() / 3).min(src.len() / 4) / 16;
+            let (out, rest) = dst.split_at_mut(blocks * 48);
+            let (pixels, tail) = src.split_at(blocks * 64);
+            for (d, p) in out
+                .as_chunks_mut::<48>()
+                .0
+                .iter_mut()
+                .zip(pixels.as_chunks::<64>().0)
+            {
+                let four: &[[u8; 16]; 4] = zerocopy::transmute_ref!(p);
+                let [a, b, c, e] =
+                    four.map(|v| u8x16::load_array(s, v).swizzle_dyn(indices));
+                a.store_slice(&mut d[..16]);
+                b.store_slice(&mut d[12..28]);
+                c.store_slice(&mut d[24..40]);
+                d[36..].copy_from_slice(&e.to_array()[..12]);
+            }
+            scalar(rest, tail);
+        },
+    );
+}
+
 pub fn pack_565<S: Backend, const SWAP: bool>(dst: &mut [u8], src: &[u8]) {
     use fearless_simd::{u32x8, u8x32};
     let s = S::detected();

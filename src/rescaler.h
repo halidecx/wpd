@@ -26,6 +26,7 @@ typedef void (*rescale_export_shrink_row_func)(uint8_t *dst, uint32_t *irow,
                                                uint32_t fxy_scale);
 
 typedef struct WPDRESCALEDSP {
+    rescale_import_row_func        import_planned;
     rescale_import_row_func        import_row_expand;
     rescale_import_row_func        import_row_shrink;
     rescale_export_expand_row_func export_row_expand;

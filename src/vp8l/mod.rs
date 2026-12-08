@@ -1348,7 +1348,9 @@ impl Decoder {
             && self.transforms[..self.nb_transforms]
                 .iter()
                 .any(|t| matches!(t, Transform::Predictor | Transform::Color))
-            && (self.width.max(0) as usize) * (self.height.max(0) as usize)
+            // Palette expansion can map several output pixels to a single
+            // coded sample. Count the rows the entropy and predictor stages process.
+            && (self.reduced_width.max(0) as usize) * (self.height.max(0) as usize)
                 >= PIPELINE_PIXELS
     }
 

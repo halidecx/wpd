@@ -874,6 +874,14 @@ pub trait YuvOps: super::Platform {
     fn multiply_plane(plane: &mut [u8], alpha: &[u8], inverse: bool) {
         multiply_row(plane, alpha, inverse);
     }
+    #[inline(always)]
+    fn pack_24<const BGR: bool>(dst: &mut [u8], src: &[u8]) {
+        if BGR {
+            pack_bgr(dst, src);
+        } else {
+            pack_rgb(dst, src);
+        }
+    }
     fn pack_565<const SWAP: bool>(dst: &mut [u8], src: &[u8]) {
         if SWAP {
             pack_bgr565(dst, src);
@@ -993,6 +1001,9 @@ impl<S: crate::simd::Backend> YuvOps for S {
             crate::simd::yuv::multiply_plane::<S>(plane, alpha);
         }
     }
+    fn pack_24<const BGR: bool>(dst: &mut [u8], src: &[u8]) {
+        crate::simd::yuv::pack_24::<S, BGR>(dst, src);
+    }
     fn pack_565<const SWAP: bool>(dst: &mut [u8], src: &[u8]) {
         crate::simd::yuv::pack_565::<S, SWAP>(dst, src);
     }
@@ -1107,8 +1118,8 @@ impl YuvDsp {
             dispatch_alpha_last: kernel!(dispatch_alpha_last, dst, src),
             pack_rgba: kernel!(pack_rgba, dst, src),
             pack_bgra: kernel!(pack_bgra, dst, src),
-            pack_rgb: kernel!(pack_rgb, dst, src),
-            pack_bgr: kernel!(pack_bgr, dst, src),
+            pack_rgb: B::pack_24::<false>,
+            pack_bgr: B::pack_24::<true>,
             pack_rgb565: B::pack_565::<false>,
             pack_rgba4444: B::pack_4444::<false>,
             pack_bgr565: B::pack_565::<true>,

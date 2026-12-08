@@ -428,7 +428,9 @@ pub fn build(
 }
 
 /// Bits that index the tables built by `build_packed` and `build_fused`.
-pub const PACKED_BITS: u32 = 8;
+pub const PACKED_BITS: u32 = 9;
+/// The prefix covers the green symbol but needs another lookup for the rest.
+pub const GREEN_ONLY: u32 = 1 << 7;
 
 /// Appends a table that decodes the red, blue and alpha codes of a literal in
 /// one lookup, for the next `PACKED_BITS` of the stream. An entry holds, from
@@ -472,8 +474,9 @@ pub fn build_packed(arena: &mut Vec<u32>, codes: [Reader; 3]) -> Result<u32> {
 /// Appends a table that decodes a whole literal in one lookup, for the next
 /// `PACKED_BITS` of the stream, from the green code and the table
 /// `build_packed` made at `packed`. An entry is the pixel with the bits its
-/// codes take in place of alpha, which has to have a single symbol, or zero
-/// where green is not a literal or the codes take more than `PACKED_BITS`.
+/// codes take in place of alpha, which has to have a single symbol. If only
+/// green fits, the entry carries its bit length and symbol with `GREEN_ONLY`;
+/// zero means that even green needs a separate lookup.
 ///
 /// A literal the table cannot decode costs a mispredicted branch on top of
 /// the lookups it takes anyway, so the table is kept only if it decodes
@@ -496,23 +499,29 @@ pub fn build_fused(
     let root = &tables[green.start as usize..][..=green.mask as usize];
     let packed = &tables[packed as usize..][..size];
 
+    let mut complete = 0;
     for (i, slot) in fused.iter_mut().enumerate() {
         let entry = root[i & (root.len() - 1)];
         let bits = entry & 0xFF;
         let g = entry >> 8;
 
-        if bits > PACKED_BITS || g >= 256 {
+        if bits > PACKED_BITS {
             continue;
         }
 
+        *slot = GREEN_ONLY | bits | (g << 8);
+        if g >= 256 {
+            continue;
+        }
         let rba = packed[i >> bits];
         let used = bits + (rba & 0xFF);
 
         if rba != 0 && used <= PACKED_BITS {
+            complete += 1;
             *slot = used | (rba & 0xFF00) | g << 16 | (rba & 0xFF00_0000);
         }
     }
-    if fused.iter().filter(|&&e| e != 0).count() < size * 3 / 4 {
+    if complete < size * 3 / 4 {
         arena.truncate(start);
         return Ok(None);
     }
@@ -968,7 +977,7 @@ mod tests {
                 fused += 1;
                 u32::from_le_bytes([used as u8, r as u8, g as u8, b as u8])
             } else {
-                0
+                GREEN_ONLY | green_bits | (g << 8)
             };
 
             assert_eq!(a, 2);

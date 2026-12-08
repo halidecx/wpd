@@ -188,17 +188,15 @@ fn pack_rows(
     let mut view = dst.frame_mut();
     let packed = format_premultiplier_4444(dsp, set.out_format);
 
-    for y in rows {
-        let row = view.row(0, y);
-
+    view.map_packed_rows(src, rows, |row, pixels| {
         match pack {
-            Some(pack) => pack(row, src.row(0, y)),
-            None => row.copy_from_slice(src.row(0, y)),
+            Some(pack) => pack(row, pixels),
+            None => row.copy_from_slice(pixels),
         }
         if set.premultiply && !set.animation {
             premultiply_row(dsp, row, set.out_format, packed);
         }
-    }
+    });
 }
 
 fn premultiply_row(dsp: &YuvDsp, row: &mut [u8], format: i32, packed: fn(&mut [u8])) {

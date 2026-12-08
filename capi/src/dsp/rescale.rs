@@ -15,6 +15,7 @@ pub type ExportShrinkRowFn =
 #[repr(C)]
 #[allow(clippy::upper_case_acronyms)]
 pub struct WPDRESCALEDSP {
+    pub import_planned: ImportRowFn,
     pub import_row_expand: ImportRowFn,
     pub import_row_shrink: ImportRowFn,
     pub export_row_expand: ExportExpandRowFn,
@@ -162,6 +163,19 @@ mod accelerated {
     };
     use wpd::{simd::rescale as simd, simd::Backend};
 
+    fn planned<S: Backend>(dst: &mut [u32], src: &[u8], p: Import) {
+        if p.num_channels == 1
+            && p.dst_width.checked_sub(1) == Some(p.x_add as usize)
+            && p.src_width.checked_sub(1) == Some(p.x_sub as usize)
+        {
+            let blocks = wpd::dsp::rescale::ExpandBlock::plan(p.src_width, p.dst_width);
+            if !blocks.is_empty() {
+                return simd::expand_planned::<S>(dst, src, &blocks);
+            }
+        }
+        wpd::dsp::rescale::import_row_expand(dst, src, p);
+    }
+    import_tramp!(import_planned<S: Backend>, planned::<S>);
     import_tramp!(import_expand<S: Backend>, simd::import_row_expand::<S>);
     import_tramp!(import_shrink<S: Backend>, simd::import_row_shrink::<S>);
     export_expand_tramp!(export_expand<S: Backend>, simd::export_row_expand::<S>);
@@ -169,6 +183,11 @@ mod accelerated {
 
     pub(super) fn table<S: Backend>() -> WPDRESCALEDSP {
         WPDRESCALEDSP {
+            import_planned: if S::BYTE_SHUFFLE {
+                import_planned::<S>
+            } else {
+                super::import_row_expand_c
+            },
             import_row_expand: import_expand::<S>,
             import_row_shrink: import_shrink::<S>,
             export_row_expand: export_expand::<S>,
@@ -187,6 +206,7 @@ impl WPDRESCALEDSP {
         }
 
         Self {
+            import_planned: import_row_expand_c,
             import_row_expand: import_row_expand_c,
             import_row_shrink: import_row_shrink_c,
             export_row_expand: export_row_expand_c,

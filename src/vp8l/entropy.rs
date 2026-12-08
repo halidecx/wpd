@@ -388,6 +388,17 @@ pub fn decode_pixels(args: Args<'_, '_>) -> Result<Status> {
 
 #[inline(always)]
 fn run<const RESUMABLE: bool, const FUSED: bool>(args: Args<'_, '_>) -> Result<Status> {
+    if args.cache_bits == 0 {
+        run_pixels::<RESUMABLE, FUSED, false>(args)
+    } else {
+        run_pixels::<RESUMABLE, FUSED, true>(args)
+    }
+}
+
+#[inline(always)]
+fn run_pixels<const RESUMABLE: bool, const FUSED: bool, const CACHE: bool>(
+    args: Args<'_, '_>,
+) -> Result<Status> {
     let Args {
         gb,
         buf,
@@ -402,6 +413,7 @@ fn run<const RESUMABLE: bool, const FUSED: bool>(args: Args<'_, '_>) -> Result<S
         ..
     } = args;
 
+    let cache_bits = if CACHE { cache_bits } else { 0 };
     let mut width = pic.width.max(0) as usize;
 
     if let Some(reduced) = reduced_width {
@@ -454,10 +466,14 @@ fn run<const RESUMABLE: bool, const FUSED: bool>(args: Args<'_, '_>) -> Result<S
                 hgi = map.at(x, y);
                 hg = &groups[hgi];
             }
-            if let Some(at) = hg.fused.filter(|_| FUSED) {
+            let v = if let Some(at) = hg.fused.filter(|_| FUSED) {
                 let fused = arena[at as usize + (f.peek() as usize & PACKED_MASK)];
 
-                if fused != 0 {
+                if fused & super::huffman::GREEN_ONLY != 0 {
+                    f.refill(buf);
+                    f.consume(fused & 15);
+                    fused >> 8
+                } else if fused != 0 {
                     f.refill(buf);
                     f.consume_entry(fused);
 
@@ -481,9 +497,12 @@ fn run<const RESUMABLE: bool, const FUSED: bool>(args: Args<'_, '_>) -> Result<S
                         y += 1;
                     }
                     continue;
+                } else {
+                    hg.trees[HUFF_IDX_GREEN].read_fast::<true>(arena, &mut f, buf)
                 }
-            }
-            let v = hg.trees[HUFF_IDX_GREEN].read_fast::<true>(arena, &mut f, buf);
+            } else {
+                hg.trees[HUFF_IDX_GREEN].read_fast::<true>(arena, &mut f, buf)
+            };
 
             if v < NUM_LITERAL_CODES {
                 let mut px;
