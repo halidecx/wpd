@@ -47,6 +47,8 @@ pub fn described((message, e): Failure) -> String {
 pub(crate) struct StillLatch<'a> {
     still_done: &'a mut bool,
     still_lossless: &'a mut bool,
+    converted_rows: &'a mut i32,
+    converted_format: &'a mut OutFormat,
 }
 
 #[derive(Default)]
@@ -329,6 +331,8 @@ impl<'a> Decoder<'a> {
         let Self {
             still_done,
             still_lossless,
+            converted_rows,
+            converted_format,
             ydsp,
             rdsp,
             options,
@@ -356,6 +360,8 @@ impl<'a> Decoder<'a> {
             StillLatch {
                 still_done,
                 still_lossless,
+                converted_rows,
+                converted_format,
             },
         )
     }
@@ -367,13 +373,16 @@ impl<'a> Decoder<'a> {
     ) -> Result<(), Error> {
         let set = self.export_settings();
         let (targets, img, latch) = self.export_parts_latched(Source::Lossless);
+        let height = img.height;
 
-        // This export can borrow decoded pixels. Keep the count of rows the
-        // partial-frame path has actually written to its own buffer.
         export_packed(&set, targets, img, out)?;
 
         *latch.still_done = true;
         *latch.still_lossless = true;
+        *latch.converted_rows = height;
+        // The full export can borrow its pixels. A later partial export must
+        // populate its own buffer before reusing rows in the requested format.
+        *latch.converted_format = OutFormat::default();
         Ok(())
     }
 
@@ -977,6 +986,7 @@ impl<'a> Decoder<'a> {
                 .map_err(|e| ("VP8L decode failed", e))?;
             self.still_ready = Some(Source::Lossless);
             self.still_lossless = true;
+            self.converted_rows = self.frame_of(Source::Lossless).height;
             self.export_complete_still_lossless(out)
                 .map_err(|e| ("cannot output frame", e))?;
             return Ok(true);
