@@ -832,7 +832,7 @@ impl Decoder {
         let mut c = self.c.tokens();
         self.read_mode(&mut c, buf, mb, mb_x);
         self.c = c.finish();
-        self.coeffs.parse_mb(buf, part, mb, mb_x);
+        self.coeffs.parse_mb(buf, part, mb, mb_x, None);
     }
 }
 
@@ -841,16 +841,14 @@ impl Coeffs {
     fn decode_mb_coeffs(
         &mut self,
         buf: &[u8],
-        part: usize,
+        c: &mut TokenCoder,
         mb: &mut Macroblock,
         mb_x: usize,
     ) {
         let q = self.qmat[mb.segment];
         let token = &self.token;
         let nzc = mb.non_zero_count_cache.as_flattened_mut();
-        /* A local copy stays in registers across all 25 blocks; through
-         * &mut it went back to memory after every bit. */
-        let mut c = self.coeff_partition[part].tokens();
+
         let mut nz = u32::from(self.top_nnz[mb_x]) | u32::from(self.left_nnz) << 16;
         let mut any = 0;
         let mut dc_nz = 0;
@@ -858,7 +856,7 @@ impl Coeffs {
             let m = NNZ_MASK[24];
             let ctx = nnz_ctx(nz, m);
             let n = decode_block_coeffs(
-                &mut c,
+                c,
                 buf,
                 &mut self.block_dc.0,
                 &token[1],
@@ -886,27 +884,37 @@ impl Coeffs {
         let luma_first = firsts(luma_probs, luma_start);
         let chroma_first = firsts(&token[2], 0);
 
-        for (b, &m) in NNZ_MASK[..24].iter().enumerate() {
-            let luma = b < 16;
-            let ctx = nnz_ctx(nz, m);
-            let first = (if luma { luma_first } else { chroma_first }) >> (8 * ctx);
-            let n = decode_block_coeffs(
-                &mut c,
-                buf,
-                &mut mb.block.0[b],
-                if luma { luma_probs } else { &token[2] },
-                if luma { luma_start } else { 0 },
-                ctx,
-                first as u8,
-                if luma { q.luma_qmul } else { q.chroma_qmul },
-            );
-
-            nzc[b] = n as u8 + if luma { block_dc } else { 0 };
-            nz = if n != 0 { nz | m } else { nz & !m };
-            any |= n;
+        for (start, end, probs, index, firsts, qmul, dc) in [
+            (
+                0,
+                16,
+                luma_probs,
+                luma_start,
+                luma_first,
+                q.luma_qmul,
+                block_dc,
+            ),
+            (16, 24, &token[2], 0, chroma_first, q.chroma_qmul, 0),
+        ] {
+            for b in start..end {
+                let m = NNZ_MASK[b];
+                let ctx = nnz_ctx(nz, m);
+                let first = firsts >> (8 * ctx);
+                let n = decode_block_coeffs(
+                    c,
+                    buf,
+                    &mut mb.block.0[b],
+                    probs,
+                    index,
+                    ctx,
+                    first as u8,
+                    qmul,
+                );
+                nzc[b] = n as u8 + dc;
+                nz = if n != 0 { nz | m } else { nz & !m };
+                any |= n;
+            }
         }
-
-        self.coeff_partition[part] = c.finish();
         self.top_nnz[mb_x] = nz as u16;
         self.left_nnz = (nz >> 16) as u16;
 
@@ -927,9 +935,22 @@ impl Coeffs {
 
     /// Reads the coefficients of a macroblock whose modes are in `mb`.
     #[inline(always)]
-    fn parse_mb(&mut self, buf: &[u8], part: usize, mb: &mut Macroblock, mb_x: usize) {
+    fn parse_mb(
+        &mut self,
+        buf: &[u8],
+        part: usize,
+        mb: &mut Macroblock,
+        mb_x: usize,
+        row_coder: Option<&mut TokenCoder>,
+    ) {
         if !mb.skip {
-            self.decode_mb_coeffs(buf, part, mb, mb_x);
+            if let Some(c) = row_coder {
+                self.decode_mb_coeffs(buf, c, mb, mb_x);
+            } else {
+                let mut c = self.coeff_partition[part].tokens();
+                self.decode_mb_coeffs(buf, &mut c, mb, mb_x);
+                self.coeff_partition[part] = c.finish();
+            }
         }
         if mb.skip {
             let keep = if mb.mode != MODE_I4 { 0 } else { NNZ_Y2 };
@@ -942,10 +963,20 @@ impl Coeffs {
     /// Reads the coefficients of a row whose modes are parsed. False once a
     /// partition has run dry in it, and the frame stops there.
     #[inline(always)]
-    fn parse_row(&mut self, buf: &[u8], part: usize, row: &mut MbRow) -> bool {
+    fn parse_row<const RELAY: bool>(
+        &mut self,
+        buf: &[u8],
+        part: usize,
+        row: &mut MbRow,
+    ) -> bool {
         self.left_nnz = 0;
+        // The dedicated coefficient worker keeps its coder across macroblocks.
+        let mut c = RELAY.then(|| self.coeff_partition[part].tokens());
         for (mb_x, mb) in row.mbs.iter_mut().enumerate() {
-            self.parse_mb(buf, part, mb, mb_x);
+            self.parse_mb(buf, part, mb, mb_x, c.as_mut());
+        }
+        if let Some(c) = c {
+            self.coeff_partition[part] = c.finish();
         }
         row.filter = !row.modes_dry && !self.coeff_partition[part].overran();
         row.filter
@@ -1800,7 +1831,7 @@ impl Decoder {
         for mb_y in 0..self.mb_height {
             let part = mb_y & (self.num_coeff_partitions - 1);
             self.read_row_modes(chunk, mb_y, &mut row);
-            self.coeffs.parse_row(chunk, part, &mut row);
+            self.coeffs.parse_row::<false>(chunk, part, &mut row);
             self.recon.reconstruct_row(planes, &mut row);
             if !row.filter {
                 return Err(Error::InvalidData);
@@ -1847,7 +1878,7 @@ impl Decoder {
         let mut parse = |row: &mut MbRow| {
             crate::cpu::decoder_kernel(
                 #[inline(always)]
-                || coeffs.parse_row(chunk, row.mb_y & (parts - 1), row),
+                || coeffs.parse_row::<true>(chunk, row.mb_y & (parts - 1), row),
             )
         };
         let mut reconstruct = |row: &mut MbRow| {

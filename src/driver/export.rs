@@ -298,7 +298,14 @@ pub fn export_packed<'a>(
                 if target != Some(Format::ArgbPre) || img.format != Format::Argb {
                     return Err(Error::Unsupported);
                 }
-                if set.animation {
+                if set.animation
+                    || crate::convert::argb_rows_opaque(
+                        &img.plane[0],
+                        img.width as usize,
+                        0,
+                        img.height,
+                    )
+                {
                     Route::Relabel
                 } else {
                     Route::Copy

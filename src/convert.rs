@@ -743,6 +743,27 @@ fn strip_2byte_span(
     }
 }
 
+/// Tests the decoded alpha bytes, including pixels from a padded or cropped row.
+pub(crate) fn argb_rows_opaque(
+    src: &PlaneRef<'_>,
+    width: usize,
+    first: i32,
+    end: i32,
+) -> bool {
+    (first..end).all(|y| {
+        let row = src.row(y, 0, width * 4);
+        let (blocks, tail) = row.as_chunks::<64>();
+        blocks.iter().all(|block| {
+            let common = block
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .fold(u32::MAX, |bits, p| bits & u32::from_ne_bytes(*p));
+            common.to_ne_bytes()[0] == 255
+        }) && tail.as_chunks::<4>().0.iter().all(|p| p[0] == 255)
+    })
+}
+
 pub fn argb_to_yuva(
     dsp: &YuvDsp,
     dst: &mut [PlaneMut<'_>; 4],
@@ -847,6 +868,31 @@ mod tests {
     use super::*;
     use crate::image::Format;
     use crate::picture::Buffer;
+
+    #[test]
+    fn opacity_checks_only_visible_argb_pixels_in_the_requested_rows() {
+        let width = 33;
+        let stride = (width + 2) * 4;
+        let mut data = vec![0; stride * 3];
+        for y in 1..3 {
+            for x in 0..width {
+                data[y * stride + 4 * x] = 255;
+            }
+        }
+        let plane = PlaneRef::borrowed(&data, stride);
+        assert!(argb_rows_opaque(&plane, width, 1, 3));
+        assert!(!argb_rows_opaque(&plane, width, 0, 3));
+        for x in [0, 15, 16, 31, 32] {
+            data[2 * stride + 4 * x] = 254;
+            assert!(!argb_rows_opaque(
+                &PlaneRef::borrowed(&data, stride),
+                width,
+                1,
+                3
+            ));
+            data[2 * stride + 4 * x] = 255;
+        }
+    }
 
     #[test]
     fn repeated_planar_bands_match_individual_row_pairs() {

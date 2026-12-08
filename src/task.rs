@@ -13,7 +13,7 @@
 //! small to split.
 
 use std::collections::VecDeque;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 
 /// More than this many threads buys nothing and costs a spawn each.
 const MAX_THREADS: usize = 64;
@@ -146,7 +146,7 @@ enum Route<'c, 's, T> {
     /// One thread: a buffer goes through every step as soon as it is passed
     /// on. The flag is whether they all still want more.
     Here(VecDeque<T>, &'c mut [Step<'s, T>], bool),
-    Across(Receiver<T>, Option<Sender<T>>),
+    Across(Receiver<T>, Option<SyncSender<T>>),
 }
 
 impl<T> Relay<'_, '_, T> {
@@ -227,7 +227,10 @@ pub fn relay<'s, T: Send, R>(
         return here(items, produce, steps);
     }
 
-    let (idle_tx, idle_rx) = channel();
+    // Every message owns one of these buffers. Even the slowest stage can
+    // hold the whole set without blocking a sender or growing its queue.
+    let capacity = items.len().max(1);
+    let (idle_tx, idle_rx) = sync_channel(capacity);
 
     for item in items {
         let _ = idle_tx.send(item);
@@ -238,7 +241,7 @@ pub fn relay<'s, T: Send, R>(
     let (mut senders, mut receivers) = (Vec::new(), Vec::new());
 
     for _ in 0..steps.len() {
-        let (tx, rx) = channel();
+        let (tx, rx) = sync_channel(capacity);
 
         senders.push(tx);
         receivers.push(rx);

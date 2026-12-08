@@ -495,6 +495,8 @@ pub fn ensure_yuva_rows(
     let w = width as usize;
 
     if src.format == Format::Argb {
+        let want_alpha = want_alpha
+            && !crate::convert::argb_rows_opaque(&src.plane[0], w, row_start, row_end);
         crate::convert::argb_to_yuva(
             dsp,
             out.planes_mut(),
