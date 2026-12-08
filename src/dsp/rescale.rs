@@ -218,7 +218,7 @@ impl ExpandBlock {
                 .iter_mut()
                 .zip(block.weights.as_chunks_mut::<2>().0)
             {
-                let relative = (left - source) as u8;
+                let relative = (left - block.source) as u8;
                 *index = [relative, (relative + 1).min(15)];
                 *weight = [(den - rem) as i16, rem as i16];
                 rem += src - 1;

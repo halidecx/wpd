@@ -318,7 +318,7 @@ pub fn transform_image<'a>(
     if let Some(target) =
         Format::from_raw(format).filter(|f| f.bpp() >= 3 && !f.is_premultiplied())
     {
-        if planar && threads == 1 {
+        if chroma_full && threads == 1 {
             scale_to_packed(
                 dsp,
                 rdsp,
@@ -554,6 +554,34 @@ pub fn ensure_yuva(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scaled_planar_output_keeps_its_planes() {
+        let mut src = Buffer::default();
+        src.alloc_planar(11, 7, true).unwrap();
+        for target in [Format::Yuv420p, Format::Yuva420p] {
+            let mut scaled = Buffer::default();
+            let options = Options {
+                scale: Some((19, 13)),
+                ..Options::default()
+            };
+            let view = transform_image(
+                &YuvDsp::default(),
+                &RescaleDsp::default(),
+                &options,
+                &mut Scratches::default(),
+                &mut scaled,
+                src.frame(),
+                target as i32,
+                1,
+            )
+            .unwrap();
+            assert!(!view.chroma_full);
+            for p in 0..target.nb_components() {
+                assert_eq!(view.row(p, view.rows(p) - 1).len(), view.row_len(p));
+            }
+        }
+    }
 
     #[test]
     fn streamed_scaling_matches_scaling_the_planes_first() {
