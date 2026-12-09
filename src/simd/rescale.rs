@@ -223,9 +223,13 @@ pub fn import_row_shrink<S: Backend>(dst: &mut [u32], src: &[u8], p: Import) {
     );
 }
 
-// Even and odd channels stay in place in their 64-bit product lanes.
 #[inline(always)]
 fn products<S: Simd>(v: u32x8<S>, weight: u32) -> [u64x4<S>; 2] {
+    if cfg!(target_arch = "aarch64") {
+        let (lo, hi) = v.widening_mul(weight);
+        return [lo, hi];
+    }
+    // On x86, keep even and odd channels in their original product lanes.
     let v = v.bitcast::<u64x4<S>>();
     [
         (v & u64::from(u32::MAX)) * u64::from(weight),
@@ -234,6 +238,9 @@ fn products<S: Simd>(v: u32x8<S>, weight: u32) -> [u64x4<S>; 2] {
 }
 #[inline(always)]
 fn high<S: Simd>([a, b]: [u64x4<S>; 2], round: u64) -> u32x8<S> {
+    if cfg!(target_arch = "aarch64") {
+        return ((a + round) >> 32).narrow((b + round) >> 32);
+    }
     (((a + round) >> 32) | ((b + round) & (u64::MAX << 32))).bitcast()
 }
 #[inline(always)]
@@ -257,6 +264,10 @@ fn expand_half<S: Simd>(
 ) -> u32x8<S> {
     let [fe, fo] = products(u32x8::from_slice(s, &f[x..x + 8]), a);
     let [ie, io] = products(u32x8::from_slice(s, &i[x..x + 8]), b);
+    if cfg!(target_arch = "aarch64") {
+        let blended = high([fe + ie, fo + io], ROUNDER);
+        return high(products(blended, scale), ROUNDER);
+    }
     // Keep odd and even channels in their product lanes for both stages.
     let scale_channel = |sum: u64x4<S>| ((sum + ROUNDER) >> 32) * u64::from(scale);
     high([scale_channel(fe + ie), scale_channel(fo + io)], ROUNDER)
