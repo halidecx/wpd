@@ -224,6 +224,42 @@ enum Route {
     Copy,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct PackedLayout {
+    pub len: usize,
+    pub stride: usize,
+}
+
+impl PackedLayout {
+    fn check(self, options: &Options, width: i32, height: i32) -> Result<(i32, i32)> {
+        let (w, h) = if options.scale.is_some() {
+            super::convert::scaled_size(options, width, height)?
+        } else {
+            (width, height)
+        };
+        let row = w as usize * 4;
+        let span = (h as usize - 1)
+            .checked_mul(self.stride)
+            .and_then(|n| n.checked_add(row));
+        if self.stride < row || span.is_none_or(|n| n > self.len) {
+            return Err(Error::BufferTooSmall);
+        }
+        Ok((w, h))
+    }
+
+    pub(super) fn check_frame(
+        self,
+        options: &Options,
+        w: i32,
+        h: i32,
+        packed: bool,
+    ) -> Result<()> {
+        let crop = super::convert::crop_rect(options, w, h, packed)?;
+        self.check(options, crop.width, crop.height)?;
+        Ok(())
+    }
+}
+
 /// Write the complete packed picture directly to the caller's plane. The
 /// codec and animation canvas keep their native working storage.
 pub(super) fn export_into<'d>(
@@ -234,22 +270,16 @@ pub(super) fn export_into<'d>(
     dst: &'d mut [u8],
     stride: usize,
 ) -> Result<Handout<'d>> {
-    use super::convert::{convert_yuv_into, crop_image, scale_to_packed, scaled_size};
+    use super::convert::{convert_yuv_into, crop_image, scale_to_packed};
     use crate::picture::PlaneMut;
 
     let view = crop_image(t.options, src)?;
-    let (width, height) = if t.options.scale.is_some() {
-        scaled_size(t.options, view.width, view.height)?
-    } else {
-        (view.width, view.height)
+    let layout = PackedLayout {
+        len: dst.len(),
+        stride,
     };
+    let (width, height) = layout.check(t.options, view.width, view.height)?;
     let row = width as usize * format.bpp();
-    let span = (height as usize - 1)
-        .checked_mul(stride)
-        .and_then(|n| n.checked_add(row));
-    if stride < row || span.is_none_or(|n| n > dst.len()) {
-        return Err(Error::BufferTooSmall);
-    }
     let mut plane = PlaneMut::borrowed(dst, stride);
     if !view.format.is_packed() && t.options.scale.is_some() {
         scale_to_packed(

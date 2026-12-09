@@ -579,3 +579,40 @@ fn caller_buffer_matches_borrowed_pixels_and_frame_timing() {
         }
     }
 }
+
+#[test]
+#[cfg(not(miri))]
+fn short_animation_buffer_allows_retry_with_a_different_alpha_format() {
+    let bytes = fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("wpd-test-data/dispose_bg_fullframe.webp"),
+    )
+    .unwrap();
+    for mode in [Animation::Composited, Animation::Subframe] {
+        for skip in [0, 1] {
+            let mut reference = Decoder::new();
+            let mut retry = Decoder::new();
+            for d in [&mut reference, &mut retry] {
+                d.set_format(Format::Rgba).unwrap();
+                d.set_animation(mode).unwrap();
+                d.open_borrowed(&bytes).unwrap();
+                for _ in 0..skip {
+                    assert!(d.next_frame().unwrap().is_some());
+                }
+            }
+            assert!(matches!(
+                retry.next_frame_into(&mut [], 0),
+                Err(wpd::api::Error::BufferTooSmall)
+            ));
+            for d in [&mut reference, &mut retry] {
+                d.set_format(Format::RgbaPre).unwrap();
+            }
+            while let Some(expected) = reference.next_frame().unwrap() {
+                let actual = retry.next_frame().unwrap().unwrap();
+                assert_eq!(actual.timestamp(), expected.timestamp());
+                assert!(actual.rows_of(0).eq(expected.rows_of(0)));
+            }
+            assert!(retry.next_frame().unwrap().is_none());
+        }
+    }
+}

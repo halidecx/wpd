@@ -189,6 +189,11 @@ fn rl32(b: &[u8], at: usize) -> u32 {
     bits::rl32(&bits::quad(b, at))
 }
 
+pub(crate) fn anmf_dimensions(header: &[u8]) -> Option<(i32, i32)> {
+    (header.len() >= 16)
+        .then(|| (rl24(header, 6) as i32 + 1, rl24(header, 9) as i32 + 1))
+}
+
 pub(crate) fn bitstream_size(tag: u32, p: &[u8], size: usize) -> Option<(i32, i32)> {
     if tag == TAG_VP8L {
         if p.len() < 5 || p[0] != 0x2f {

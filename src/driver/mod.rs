@@ -73,7 +73,7 @@ pub struct Decoder<'a> {
     pub(crate) scan: Scan,
     pub(crate) animation: bool,
     pub(crate) still_done: bool,
-    pending_picture: Option<Source>,
+    still_ready: Option<Source>,
     pub(crate) vp8_active: bool,
     pub(crate) still_lossy: bool,
     pub(crate) alpha_pending: bool,
@@ -430,7 +430,7 @@ impl<'a> Decoder<'a> {
         self.ahead.clear();
         self.canvas.release();
         self.still_done = false;
-        self.pending_picture = None;
+        self.still_ready = None;
         self.vp8_active = false;
         self.still_lossy = false;
         self.alpha_pending = false;
@@ -928,7 +928,7 @@ impl<'a> Decoder<'a> {
         &'o mut self,
         out: &mut Handout<'o>,
     ) -> Result<bool, Failure> {
-        self.pending_picture = Some(Source::Lossless);
+        self.still_ready = Some(Source::Lossless);
         if !self.frame.vp8l.still_active() {
             self.export_complete_still_lossless(out)
                 .map_err(|e| ("cannot output frame", e))?;
@@ -953,7 +953,7 @@ impl<'a> Decoder<'a> {
         &'o mut self,
         out: &mut Handout<'o>,
     ) -> Result<bool, Failure> {
-        self.pending_picture = Some(Source::Lossy);
+        self.still_ready = Some(Source::Lossy);
         let packed_only =
             !self.options.transforms() && format_is_packed(self.out_format.0);
         let set = self.export_settings();
@@ -971,7 +971,10 @@ impl<'a> Decoder<'a> {
         Ok(true)
     }
 
-    fn decode_raw(&mut self) -> Result<Option<Source>, Failure> {
+    fn decode_raw(
+        &mut self,
+        layout: Option<export::PackedLayout>,
+    ) -> Result<Option<Source>, Failure> {
         let hs = self.scanned();
 
         if !self.eos {
@@ -982,6 +985,16 @@ impl<'a> Decoder<'a> {
         }
         if hs.raw_image_size > i32::MAX as usize {
             return Err(("raw image is too large", Error::TooLarge));
+        }
+        if let Some(layout) = layout {
+            layout
+                .check_frame(
+                    &self.options,
+                    hs.width,
+                    hs.height,
+                    hs.raw == Raw::Lossless,
+                )
+                .map_err(|e| ("cannot output frame", e))?;
         }
         self.frame.width = 0;
         self.frame.height = 0;
@@ -1013,7 +1026,10 @@ impl<'a> Decoder<'a> {
 }
 
 impl Decoder<'_> {
-    fn next_source(&mut self) -> Result<Option<Source>, Failure> {
+    fn next_source(
+        &mut self,
+        layout: Option<export::PackedLayout>,
+    ) -> Result<Option<Source>, Failure> {
         let decoder = self;
 
         decoder.require_open()?;
@@ -1043,7 +1059,7 @@ impl Decoder<'_> {
             }
         }
         if !decoder.still_done {
-            if let Some(source) = decoder.pending_picture.take() {
+            if let Some(source) = decoder.still_ready.take() {
                 return Ok(Some(source));
             }
         }
@@ -1051,7 +1067,7 @@ impl Decoder<'_> {
             return if decoder.still_done {
                 Ok(None)
             } else {
-                decoder.decode_raw()
+                decoder.decode_raw(layout)
             };
         }
 
@@ -1094,6 +1110,33 @@ impl Decoder<'_> {
                     return Ok(None); /* the rest of this chunk has not arrived yet */
                 }
                 return Err(("chunk runs past the end of the file", Error::Truncated));
+            }
+            // A size error must leave the frame available under new settings:
+            // in particular, the output format determines how it is composited.
+            if let Some(layout) = layout {
+                let canvas = (decoder.canvas_width, decoder.canvas_height);
+                let geometry = match chunk_type {
+                    TAG_ANMF if decoder.anim_mode == ANIM_SUBFRAME => {
+                        let dims = container::anmf_dimensions(
+                            decoder.input.chunk(payload_pos, size.min(16)),
+                        )
+                        .ok_or((
+                            "invalid animation frame header",
+                            Error::InvalidData,
+                        ))?;
+                        Some((dims, true))
+                    }
+                    TAG_ANMF => Some((canvas, true)),
+                    TAG_VP8 | TAG_VP8L if !decoder.animation && !decoder.still_done => {
+                        Some((canvas, chunk_type == TAG_VP8L))
+                    }
+                    _ => None,
+                };
+                if let Some(((w, h), packed)) = geometry {
+                    layout
+                        .check_frame(&decoder.options, w, h, packed)
+                        .map_err(|e| ("cannot output frame", e))?;
+                }
             }
             decoder.pos += 8 + padded_size;
 
@@ -1191,7 +1234,7 @@ impl Decoder<'_> {
         &'o mut self,
         out: &mut Handout<'o>,
     ) -> Result<bool, Failure> {
-        let Some(source) = self.next_source()? else {
+        let Some(source) = self.next_source(None)? else {
             return Ok(false);
         };
         if !self.animation {
@@ -1220,7 +1263,11 @@ impl Decoder<'_> {
                 Error::InvalidArgument,
             ));
         };
-        let Some(source) = self.next_source()? else {
+        let Some(source) = self.next_source(Some(export::PackedLayout {
+            len: dst.len(),
+            stride,
+        }))?
+        else {
             return Ok(None);
         };
         let set = self.export_settings();
@@ -1234,7 +1281,9 @@ impl Decoder<'_> {
                 Ok(Some(out))
             }
             Err(e) => {
-                self.pending_picture = Some(source);
+                if !self.animation {
+                    self.still_ready = Some(source);
+                }
                 Err(("cannot output frame", e))
             }
         }

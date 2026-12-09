@@ -74,21 +74,30 @@ pub fn scaled_size(
     Ok((w, h))
 }
 
-pub fn crop_image<'a>(options: &Options, src: Frame<'a>) -> Result<Frame<'a>> {
-    let Some((left, top, width, height)) = options.crop else {
-        return Ok(src);
-    };
-    let crop = Crop {
+pub(super) fn crop_rect(
+    options: &Options,
+    w: i32,
+    h: i32,
+    packed: bool,
+) -> Result<Crop> {
+    let (left, top, width, height) = options.crop_or(w, h);
+    let mut crop = Crop {
         left,
         top,
         width,
         height,
     };
-    let packed = src.format.is_packed();
-    let (left, top) = image::crop_origin(&crop, src.width, src.height, packed)
-        .map_err(|_| Error::InvalidArgument)?;
+    (crop.left, crop.top) =
+        image::crop_origin(&crop, w, h, packed).map_err(|_| Error::InvalidArgument)?;
+    Ok(crop)
+}
 
-    src.window(left, top, crop.width, crop.height)
+pub fn crop_image<'a>(options: &Options, src: Frame<'a>) -> Result<Frame<'a>> {
+    if options.crop.is_none() {
+        return Ok(src);
+    }
+    let crop = crop_rect(options, src.width, src.height, src.format.is_packed())?;
+    src.window(crop.left, crop.top, crop.width, crop.height)
 }
 
 /// One plane's share of a rescale. The rescaler accumulates down the rows and

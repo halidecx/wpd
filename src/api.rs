@@ -587,6 +587,7 @@ mod tests {
                 d.next_frame_into(&mut out, stride),
                 Err(Error::BufferTooSmall)
             ));
+            assert!(d.inner.frame.lossless_out.is_none());
         }
         let frame = d.next_frame_into(&mut out, 8).unwrap().unwrap();
         assert!(d.inner.transformed.is_empty());

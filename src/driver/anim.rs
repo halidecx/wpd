@@ -3,7 +3,7 @@ use std::mem;
 use crate::anim::{regions, AnimState, Placement, Region};
 use crate::bits::{rl24, rl32};
 use crate::blit::{self, Rect};
-use crate::container::{bitstream_size, TAG_ANMF, TAG_VP8, TAG_VP8L};
+use crate::container::{anmf_dimensions, bitstream_size, TAG_ANMF, TAG_VP8, TAG_VP8L};
 use crate::dsp::vp8l::Vp8lDsp;
 use crate::dsp::yuv::YuvDsp;
 use crate::error::{Error, Result};
@@ -240,14 +240,12 @@ impl<'a> Decoder<'a> {
     }
 
     fn read_anmf_header(&mut self, header: &[u8]) -> Option<(i32, i32)> {
-        if header.len() < 16 {
-            return None;
-        }
+        let dimensions = anmf_dimensions(header)?;
         self.anim.pos_x = rl24(header) as i32 * 2;
         self.anim.pos_y = rl24(&header[3..]) as i32 * 2;
         self.frame_duration = rl24(&header[12..]) as i32;
         self.anim.anmf_flags = header[15];
-        Some((rl24(&header[6..]) as i32 + 1, rl24(&header[9..]) as i32 + 1))
+        Some(dimensions)
     }
 
     /// How many frames may be decoded ahead of the one being composited.
@@ -346,13 +344,9 @@ impl<'a> Decoder<'a> {
     fn anmf_declared_fit(&self, base: usize, size: usize) -> Option<(i32, i32)> {
         let header = self.input.chunk(base, size.min(16));
 
-        if header.len() < 16 {
-            return None;
-        }
+        let (declared_width, declared_height) = anmf_dimensions(header)?;
         let pos_x = rl24(header) as i32 * 2;
         let pos_y = rl24(&header[3..]) as i32 * 2;
-        let declared_width = rl24(&header[6..]) as i32 + 1;
-        let declared_height = rl24(&header[9..]) as i32 + 1;
         let fits = |w: i32, h: i32| {
             pos_x + w <= self.canvas_width && pos_y + h <= self.canvas_height
         };
