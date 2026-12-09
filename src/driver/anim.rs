@@ -327,8 +327,7 @@ impl<'a> Decoder<'a> {
             return None;
         }
 
-        let size = size as usize;
-        let padded = self.scan.chunk_span(at, size);
+        let (size, padded) = self.scan.chunk_extent(at, size as usize);
 
         if self.end - (at + 8) < padded {
             return None;

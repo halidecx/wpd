@@ -125,11 +125,37 @@ pub struct Info {
     pub raw_alpha_size: usize,
 }
 
+// Only padding can be virtual. Chunk walkers may skip it, while payload
+// reads remain bounded by the actual bytes supplied by the caller.
+struct FinalChunk {
+    pos: usize,
+    payload: usize,
+    span: usize,
+}
+
+fn anmf_missing_pad(frame: &[u8]) -> bool {
+    let Some(mut chunks) = frame.get(16..) else {
+        return false;
+    };
+    while chunks.len() >= 8 {
+        let size = rl32(chunks, 4) as usize;
+        let payload = &chunks[8..];
+        if size == payload.len() && size & 1 != 0 {
+            return true;
+        }
+        let Some(rest) = payload.get(size..).and_then(|s| s.get(size & 1..)) else {
+            return false;
+        };
+        chunks = rest;
+    }
+    false
+}
+
 #[derive(Default)]
 pub struct Scan {
     pos: usize,
     riff_end: u64,
-    unpadded_chunk: Option<usize>,
+    unpadded_chunk: Option<FinalChunk>,
     info: Info,
     vp8x: bool,
     vp8x_flags: u8,
@@ -312,7 +338,7 @@ impl Scan {
             let padded = size as usize + (size & 1) as usize;
 
             at += 8;
-            if p.len() - at < padded {
+            if p.len() - at < size as usize {
                 return false;
             }
             if tag == TAG_ALPH {
@@ -322,6 +348,9 @@ impl Scan {
                     self.anmf_scan_alpha = rl32(p, at + 1) >> 28 & 1 != 0;
                 }
             } else if tag != TAG_VP8 {
+                if p.len() - at < padded {
+                    return false;
+                }
                 at += padded;
                 self.anmf_scan_pos = at;
                 continue;
@@ -525,11 +554,12 @@ impl Scan {
         self.headers_with_padding(buf, base, partial, collect_frames, false)
     }
 
-    pub(crate) fn chunk_span(&self, pos: usize, size: usize) -> usize {
-        if self.unpadded_chunk == Some(pos) {
-            size
+    pub(crate) fn chunk_extent(&self, pos: usize, size: usize) -> (usize, usize) {
+        if let Some(last) = self.unpadded_chunk.as_ref().filter(|last| last.pos == pos)
+        {
+            (last.payload, last.span)
         } else {
-            size + (size & 1)
+            (size, size + (size & 1))
         }
     }
 
@@ -579,22 +609,29 @@ impl Scan {
                 self.info.truncated = true;
                 break;
             }
-            // Writers may count the absent pad in RIFF's size or omit it there
-            // too. In either case the entire odd payload must reach EOF.
+            let size = size as usize;
+            let padded = size + (size & 1);
+            let avail = self.info.end - (self.pos + 8);
+            let mut span = padded;
             if allow_missing_final_padding
-                && size & 1 != 0
-                && self.info.end == base + buf.len()
-                && self.info.end - (self.pos + 8) == size as usize
+                && padded == avail + 1
                 && self.riff_end <= self.info.end as u64 + 1
             {
-                self.unpadded_chunk = Some(self.pos);
-                self.info.truncated = false;
+                // An even ANMF payload can end in an odd subchunk's pad.
+                // Check every subchunk boundary before treating it as present.
+                let nested =
+                    tag == TAG_ANMF && anmf_missing_pad(window(buf, at + 8, avail));
+                if size == avail || nested {
+                    self.unpadded_chunk = Some(FinalChunk {
+                        pos: self.pos,
+                        payload: if nested { padded } else { size },
+                        span: avail,
+                    });
+                    span = avail;
+                    self.info.truncated = false;
+                }
             }
-            let padded = self.chunk_span(self.pos, size as usize);
-
-            if self.info.end - (self.pos + 8) < padded {
-                let avail = self.info.end - (self.pos + 8);
-
+            if avail < span {
                 self.info.truncated = true;
                 if self.collect_frames && tag == TAG_ANMF {
                     self.anmf(window(buf, at + 8, avail), false)?;
@@ -605,14 +642,14 @@ impl Scan {
                 {
                     self.still_chunk_allowed()?;
                     partial_still = true;
-                    self.still_size(tag, window(buf, at + 8, avail), size as usize)?;
+                    self.still_size(tag, window(buf, at + 8, avail), size)?;
                 }
                 break;
             }
 
             match tag {
                 TAG_VP8X => {
-                    if self.vp8x || size != VP8X_CHUNK_SIZE {
+                    if self.vp8x || size != VP8X_CHUNK_SIZE as usize {
                         log::error("invalid VP8X chunk");
                         return Err(Error::InvalidData);
                     }
@@ -645,7 +682,7 @@ impl Scan {
                     }
                 }
                 TAG_ANIM => {
-                    if size < ANIM_CHUNK_SIZE {
+                    if size < ANIM_CHUNK_SIZE as usize {
                         log::error("ANIM chunk is too short");
                         return Err(Error::InvalidData);
                     }
@@ -673,10 +710,10 @@ impl Scan {
                         log::error("more than one frame without the animation flag");
                         return Err(Error::InvalidData);
                     }
-                    self.frame_bounds(window(buf, at + 8, size as usize))?;
+                    self.frame_bounds(window(buf, at + 8, size.min(avail)))?;
                     self.info.frame_count = self.info.frame_count.saturating_add(1);
                     if self.collect_frames {
-                        self.anmf(window(buf, at + 8, size as usize), true)?;
+                        self.anmf(window(buf, at + 8, size.min(avail)), true)?;
                     }
                 }
                 TAG_VP8 | TAG_VP8L => {
@@ -688,8 +725,8 @@ impl Scan {
                     if first {
                         self.still_size(
                             tag,
-                            window(buf, at + 8, size as usize),
-                            size as usize,
+                            window(buf, at + 8, size.min(avail)),
+                            size,
                         )?;
                     }
                 }
@@ -701,12 +738,12 @@ impl Scan {
                         self.info.metadata |= 1 << i;
                         if self.info.meta_offset[i] == 0 && size != 0 {
                             self.info.meta_offset[i] = self.pos + 8;
-                            self.info.meta_size[i] = size;
+                            self.info.meta_size[i] = size as u32;
                         }
                     }
                 }
             }
-            self.pos += 8 + padded;
+            self.pos += 8 + span;
         }
 
         /* Match libwebp: mixed animation coding is undefined. */

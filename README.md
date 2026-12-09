@@ -76,8 +76,9 @@ while let Some(frame) = decoder.next_frame()? {
 - `next_frame_into(&mut pixels, stride)` writes BGRA or RGBA into your buffer
   and returns the frame's dimensions and timing. Set the format first. The
   stride is in bytes and crop, scale, and flip apply to the output.
-- Set `Options::allow_missing_final_padding` before opening a file or finishing
-  a stream to accept a missing pad byte after the last odd-sized RIFF chunk.
+- Call `decoder.set_allow_missing_final_padding(true)` before opening a file or
+  finishing a stream to accept a missing pad byte after the last odd-sized RIFF
+  chunk.
 - `rows_of()` yields output-order rows, so flips don't need special stride
   handling
 - `open_stream`, `append`, `end_of_stream`, and `partial_frame` provide

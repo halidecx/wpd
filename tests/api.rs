@@ -515,6 +515,14 @@ fn caller_buffer_matches_borrowed_pixels_and_frame_timing() {
             (
                 Format::Rgba,
                 Options {
+                    crop: Some((0, 0, 1, 1)),
+                    scale: Some((37, 45)),
+                    ..Options::default()
+                },
+            ),
+            (
+                Format::Rgba,
+                Options {
                     crop: Some((1, 1, 15, 17)),
                     flip: true,
                     ..Options::default()

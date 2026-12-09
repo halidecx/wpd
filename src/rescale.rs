@@ -332,6 +332,46 @@ impl<'a> PlaneRows<'a> {
     }
 }
 
+/// Rescale native ARGB and hand each row to the output packer. Input is
+/// alpha-weighted for interpolation, as in the full-frame rescaler.
+pub(crate) fn rescale_argb_rows(
+    dsp: &crate::dsp::yuv::YuvDsp,
+    rdsp: &RescaleDsp,
+    scratch: &mut Scratch,
+    src: &crate::picture::Frame<'_>,
+    output: (i32, i32),
+    mut write: impl FnMut(i32, &[u8]),
+) -> Result<()> {
+    let (width, height) = output;
+    scratch.grow(width, src.width.max(width), 4)?;
+    let (work, row) = scratch.split();
+    let mut r = Rescaler::new(rdsp, work, src.width, src.height, width, height, 4);
+    let mut input_y = 0;
+    for y in 0..height {
+        while r.wants_row() {
+            let input = src.row(0, input_y);
+            if src.premultiplied {
+                r.import_row(work, input);
+            } else {
+                let tmp = &mut row[..input.len()];
+                tmp.copy_from_slice(input);
+                (dsp.premultiply_argb_row)(tmp, false);
+                r.import_row(work, tmp);
+            }
+            input_y += 1;
+        }
+        let out = &mut row[..width as usize * 4];
+        r.export_one(work, out);
+        if !src.premultiplied {
+            (dsp.premultiply_argb_row)(out, true);
+        }
+        write(y, out);
+        r.y_accum += r.y_add;
+        r.dst_y += 1;
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn rescale_plane(
     dsp: &RescaleDsp,

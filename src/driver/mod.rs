@@ -62,6 +62,7 @@ pub struct Decoder<'a> {
     pub(crate) fdsp: FilterDsp,
     pub(crate) out_format: OutFormat,
     pub(crate) options: Options,
+    pub(crate) allow_missing_final_padding: bool,
     /* options.n_threads resolved once, so the decode paths need not ask
      * the machine how many processors it has for every frame. */
     pub(crate) threads: Threads,
@@ -514,7 +515,7 @@ impl<'a> Decoder<'a> {
             base,
             self.streaming,
             true,
-            self.options.allow_missing_final_padding && (!self.streaming || self.eos),
+            self.allow_missing_final_padding && (!self.streaming || self.eos),
         );
         let meta = self.capture_metadata();
 
@@ -1066,8 +1067,8 @@ impl Decoder<'_> {
             if size == u32::MAX {
                 return Err(("invalid chunk size", Error::InvalidData));
             }
-            let size = size as usize;
-            let padded_size = decoder.scan.chunk_span(chunk_pos, size);
+            let (size, padded_size) =
+                decoder.scan.chunk_extent(chunk_pos, size as usize);
 
             if decoder.end - payload_pos < padded_size {
                 if !decoder.eos {
@@ -1654,6 +1655,32 @@ mod tests {
         out.extend_from_slice(b"WEBP");
         out.extend(payload);
         out
+    }
+
+    #[test]
+    fn missing_final_padding_inside_anmf_only_supplies_a_pad() {
+        let mut odd = RAW_LOSSLESS.to_vec();
+        odd.push(0);
+        let mut data = animation(&chunk(b"VP8L", &odd), 2, 2);
+        let anmf = data.windows(4).position(|tag| tag == b"ANMF").unwrap();
+        let mut decoder = Decoder::new();
+        decoder.open(&data).unwrap();
+        data.pop();
+        assert_eq!(decoder.open(&data), Err(Error::Truncated));
+        decoder.allow_missing_final_padding = true;
+        for exclude_pad_from_anmf in [false, true] {
+            if exclude_pad_from_anmf {
+                data[anmf + 4] -= 1;
+            }
+            decoder.open(&data).unwrap();
+            assert!(decoder.next_picture(&mut Handout::default()).unwrap());
+            decoder.open_stream().unwrap();
+            decoder.append(&data).unwrap();
+            decoder.end_of_stream().unwrap();
+            assert!(decoder.next_picture(&mut Handout::default()).unwrap());
+        }
+        data.pop();
+        assert_eq!(decoder.open(&data), Err(Error::Truncated));
     }
 
     #[test]

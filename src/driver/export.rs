@@ -263,24 +263,24 @@ pub(super) fn export_into<'d>(
             t.options.flip,
         )?;
     } else if view.format.is_packed() {
-        let img = if t.options.scale.is_some() {
-            transform_image(
+        let pack = format_packer(t.dsp, format as i32).ok_or(Error::Unsupported)?;
+        let mut write = |y, pixels: &[u8]| {
+            let at = if t.options.flip { height - 1 - y } else { y };
+            pack(plane.row_mut(at, 0, row), pixels);
+        };
+        if t.options.scale.is_some() {
+            crate::rescale::rescale_argb_rows(
                 t.dsp,
                 t.rdsp,
-                t.options,
-                t.rescale,
-                t.transformed,
-                src,
-                format as i32,
-                set.threads,
-            )?
+                &mut t.rescale[0],
+                &view,
+                (width, height),
+                write,
+            )?;
         } else {
-            view
-        };
-        let img = if t.options.flip { img.flipped() } else { img };
-        let pack = format_packer(t.dsp, format as i32).ok_or(Error::Unsupported)?;
-        for y in 0..height {
-            pack(plane.row_mut(y, 0, row), img.row(0, y));
+            for y in 0..height {
+                write(y, view.row(0, y));
+            }
         }
     } else {
         convert_yuv_into(

@@ -58,7 +58,6 @@ impl WPDDecoderOptions {
     /// Legacy callers retain serial decoding and serial log callbacks.
     pub(crate) fn to_core(&self) -> Options {
         Options {
-            allow_missing_final_padding: false,
             bypass_filtering: self.bypass_filtering != 0,
             /* `set_options` rejected any other value before getting here. */
             uvmode: UvMode::from_raw(self.uvmode).unwrap_or_default(),

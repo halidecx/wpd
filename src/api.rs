@@ -318,6 +318,13 @@ impl<'a> Decoder<'a> {
         self.driver().set_core_options(options)
     }
 
+    /// Permit a missing final RIFF pad byte, including the pad after the
+    /// last subchunk of an animation frame. Strict parsing is the default.
+    /// Set before opening a file or finishing a stream.
+    pub fn set_allow_missing_final_padding(&mut self, allow: bool) {
+        self.driver().allow_missing_final_padding = allow;
+    }
+
     /// Open a complete image, copying it.
     ///
     /// # Errors
@@ -582,6 +589,8 @@ mod tests {
             ));
         }
         let frame = d.next_frame_into(&mut out, 8).unwrap().unwrap();
+        assert!(d.inner.transformed.is_empty());
+        assert!(d.inner.output.is_empty());
         drop(d);
         assert_eq!(frame.row(0, 0), frame.row(0, 1));
         assert_eq!(frame.row(0, 0).as_ptr(), out.as_ptr());
@@ -599,11 +608,7 @@ mod tests {
         data.pop();
         assert_eq!(strict.open(&data), Err(Error::Truncated));
         let mut d = Decoder::new();
-        d.set_options(Options {
-            allow_missing_final_padding: true,
-            ..Options::default()
-        })
-        .unwrap();
+        d.set_allow_missing_final_padding(true);
         for riff_size in [data.len() - 7, data.len() - 8] {
             data[4..8].copy_from_slice(&(riff_size as u32).to_le_bytes());
             d.open(&data).unwrap();
@@ -616,6 +621,15 @@ mod tests {
             assert!(d.frame_info(0).unwrap().complete);
             assert!(d.next_frame().unwrap().is_some());
         }
+        // Bytes outside RIFF are ignored for both whole files and appends.
+        let mut with_trailer = data.clone();
+        with_trailer.extend([7, 8, 9]);
+        d.open(&with_trailer).unwrap();
+        assert!(d.next_frame().unwrap().is_some());
+        d.open_stream().unwrap();
+        d.append(&with_trailer).unwrap();
+        d.end_of_stream().unwrap();
+        assert!(d.next_frame().unwrap().is_some());
         assert_eq!(d.open(&data[..data.len() - 1]), Err(Error::Truncated));
         data[4] += 2;
         assert_eq!(d.open(&data), Err(Error::Truncated));
