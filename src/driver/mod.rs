@@ -48,7 +48,7 @@ pub(crate) struct StillLatch<'a> {
     still_done: &'a mut bool,
     still_lossless: &'a mut bool,
     converted_rows: &'a mut i32,
-    converted_format: &'a mut OutFormat,
+    converted_format: &'a mut Option<i32>,
 }
 
 #[derive(Default)]
@@ -81,7 +81,7 @@ pub struct Decoder<'a> {
     pub(crate) still_lossy: bool,
     pub(crate) alpha_pending: bool,
     pub(crate) converted_rows: i32,
-    pub(crate) converted_format: OutFormat,
+    pub(crate) converted_format: Option<i32>,
     pub(crate) still_lossless: bool,
     pub(crate) canvas_width: i32,
     pub(crate) canvas_height: i32,
@@ -397,7 +397,7 @@ impl<'a> Decoder<'a> {
         *latch.converted_rows = height;
         // The full export can borrow its pixels. A later partial export must
         // populate its own buffer before reusing rows in the requested format.
-        *latch.converted_format = OutFormat::default();
+        *latch.converted_format = None;
         Ok(())
     }
 
@@ -432,7 +432,7 @@ impl<'a> Decoder<'a> {
                 converted,
                 ext: sink.as_deref_mut(),
                 converted_rows,
-                converted_format: &mut converted_format.0,
+                converted_format,
             },
             img,
             still_done,
@@ -449,8 +449,7 @@ impl<'a> Decoder<'a> {
         self.vp8_active = false;
         self.still_lossy = false;
         self.alpha_pending = false;
-        self.converted_rows = 0;
-        self.converted_format = OutFormat::default();
+        self.drop_converted_rows();
         self.still_lossless = false;
         self.subframe_out = None;
         self.anim = AnimState::default();
@@ -788,7 +787,7 @@ impl Decoder<'_> {
 
     fn drop_converted_rows(&mut self) {
         self.converted_rows = 0;
-        self.converted_format = OutFormat::default();
+        self.converted_format = None;
     }
 
     pub fn has_sink(&self) -> bool {
@@ -1454,7 +1453,7 @@ impl Decoder<'_> {
             } else {
                 decoder.out_format.0
             };
-            let first = if decoder.converted_format.0 == format {
+            let first = if decoder.converted_format == Some(format) {
                 decoder.converted_rows
             } else {
                 0
@@ -1481,7 +1480,7 @@ impl Decoder<'_> {
             }
 
             decoder.converted_rows = rows;
-            decoder.converted_format.0 = format;
+            decoder.converted_format = Some(format);
 
             let ret = {
                 let Decoder {
@@ -1615,6 +1614,48 @@ mod tests {
             assert!(decoder.still_done);
             assert!(!decoder.next_picture(&mut Handout::default()).unwrap());
         }
+    }
+
+    #[test]
+    fn automatic_partial_output_rewrites_the_lossless_sink_after_rgba() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        struct PackedSink {
+            writes: Rc<Cell<usize>>,
+            row: [u8; 8],
+        }
+
+        impl RowSink for PackedSink {
+            fn fits(&self, plane: usize, row_len: usize, rows: i32) -> bool {
+                plane == 0 && row_len == self.row.len() && rows == 2
+            }
+
+            fn row(&mut self, _plane: usize, _y: i32, len: usize) -> &mut [u8] {
+                self.writes.set(self.writes.get() + 1);
+                &mut self.row[..len]
+            }
+        }
+
+        let data = riff_lossless();
+        let writes = Rc::new(Cell::new(0));
+        let mut decoder = Decoder::new();
+        decoder.set_output_format(Format::Rgba as i32).unwrap();
+        decoder.set_sink(Some(Box::new(PackedSink {
+            writes: writes.clone(),
+            row: [0; 8],
+        })));
+        decoder.open(&data).unwrap();
+        assert!(decoder.next_picture(&mut Handout::default()).unwrap());
+        assert_eq!(writes.replace(0), 2);
+
+        decoder.set_output_format(FORMAT_NONE).unwrap();
+        let mut frame = Handout::default();
+        let mut rows = 0;
+        assert!(decoder.partial_picture(&mut frame, &mut rows).unwrap());
+        assert_eq!(frame.format, Format::Argb);
+        assert_eq!(rows, 2);
+        assert_eq!(writes.get(), 2);
     }
 
     #[test]

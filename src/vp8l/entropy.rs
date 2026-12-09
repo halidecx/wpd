@@ -479,7 +479,9 @@ fn run<const RESUMABLE: bool, const FUSED: bool>(
     pixels: &mut (impl Pixels + ?Sized),
     args: Args<'_, '_>,
 ) -> Result<Status> {
-    if args.cache_bits == 0 {
+    // Specializing the bulk loop for cacheless images improves x86 codegen,
+    // but slows down the AArch64 literal loop even when no cache is used.
+    if !cfg!(target_arch = "aarch64") && args.cache_bits == 0 {
         run_pixels::<RESUMABLE, FUSED, false>(pixels, args)
     } else {
         run_pixels::<RESUMABLE, FUSED, true>(pixels, args)

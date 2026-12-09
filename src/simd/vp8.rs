@@ -3,6 +3,9 @@ use crate::dsp::vp8::FilterOps;
 use crate::simd::Backend;
 use fearless_simd::{i16x8, prelude::*, u16x8, u8x16};
 
+#[cfg(target_arch = "aarch64")]
+mod aarch64;
+
 #[inline(always)]
 fn simple_edge<S: Simd, const V: bool>(s: S, buf: &mut [u8], stride: usize, edge: i32) {
     // Outside the byte threshold range, preserve the full-width comparison.
@@ -466,6 +469,9 @@ pub fn luma<S: Backend>(
     s.vectorize(
         #[inline(always)]
         move || {
+            #[cfg(target_arch = "aarch64")]
+            use aarch64::filter_tile;
+
             filter_tile::<S, false, 16>(
                 s,
                 a,
@@ -497,6 +503,9 @@ pub fn chroma<S: Backend>(
     s.vectorize(
         #[inline(always)]
         move || {
+            #[cfg(target_arch = "aarch64")]
+            use aarch64::filter_tile;
+
             filter_tile::<S, true, 8>(s, u, ou, v, ov, stride, [e, be, i, h], edges)
         },
     );
