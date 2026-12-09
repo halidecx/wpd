@@ -75,7 +75,13 @@ while let Some(frame) = decoder.next_frame()? {
 
 - `next_frame_into(&mut pixels, stride)` writes BGRA or RGBA into your buffer
   and returns the frame's dimensions and timing. Set the format first. The
-  stride is in bytes and crop, scale, and flip apply to the output.
+  stride is in bytes and crop, scale, and flip apply to the output. For a VP8L
+  still without output transforms, the decoder can use your buffer as its
+  working canvas, including with odd strides and unaligned rows.
+- BGRA and RGBA preserve VP8L transparency even when the VP8X alpha flag is
+  clear. This applies at native size and when scaling, matching libwebp.
+- `metadata()` copies EXIF, XMP, and ICCP only from complete top-level chunks
+  within the declared RIFF container.
 - Call `decoder.set_allow_missing_final_padding(true)` before opening a file or
   finishing a stream to accept a missing pad byte after the last odd-sized RIFF
   chunk.

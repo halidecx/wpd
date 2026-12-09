@@ -74,6 +74,9 @@ pub struct Decoder<'a> {
     pub(crate) animation: bool,
     pub(crate) still_done: bool,
     still_ready: Option<Source>,
+    // A later partial_picture can reconstruct a directly delivered still
+    // from its input without retaining a reference to the caller's pixels.
+    delivered_lossless: Option<LosslessChunk>,
     pub(crate) vp8_active: bool,
     pub(crate) still_lossy: bool,
     pub(crate) alpha_pending: bool,
@@ -174,6 +177,17 @@ pub(crate) enum Source {
     Canvas,
     #[default]
     None,
+}
+
+#[derive(Clone, Copy)]
+struct LosslessChunk {
+    offset: usize,
+    size: usize,
+}
+
+enum Next {
+    Decoded(Source),
+    Lossless(LosslessChunk),
 }
 
 pub(crate) fn lossy_view<'a>(
@@ -431,6 +445,7 @@ impl<'a> Decoder<'a> {
         self.canvas.release();
         self.still_done = false;
         self.still_ready = None;
+        self.delivered_lossless = None;
         self.vp8_active = false;
         self.still_lossy = false;
         self.alpha_pending = false;
@@ -475,7 +490,9 @@ impl<'a> Decoder<'a> {
     }
 
     fn file_compact(&mut self) {
-        let mut keep = self.pos;
+        let mut keep = self
+            .delivered_lossless
+            .map_or(self.pos, |chunk| self.pos.min(chunk.offset));
 
         if self.alpha_pending && self.frame.alpha_data_offset < keep {
             keep = self.frame.alpha_data_offset;
@@ -485,7 +502,6 @@ impl<'a> Decoder<'a> {
 
     fn capture_metadata(&mut self) -> Result<(), Error> {
         let hs = self.scanned();
-        let (discarded, size) = (self.input.discarded(), self.input.size());
 
         for i in 0..METADATA_NB {
             let offset = hs.meta_offset[i];
@@ -494,15 +510,18 @@ impl<'a> Decoder<'a> {
             if offset == 0 || self.meta[i].is_some() {
                 continue;
             }
-            if offset < discarded || offset > size || bytes > size - offset {
+            // The scan records complete top-level chunks. Bound the source by
+            // both the available input and the declared RIFF end before reserving.
+            let window = self.input.chunk(offset, hs.end.saturating_sub(offset));
+            let Some(payload) = window.get(..bytes) else {
                 continue;
-            }
+            };
             let mut copy = Vec::new();
 
-            if copy.try_reserve_exact(bytes).is_err() {
+            if copy.try_reserve_exact(payload.len()).is_err() {
                 return Err(Error::NoMemory);
             }
-            copy.extend_from_slice(&self.file_at(offset)[..bytes]);
+            copy.extend_from_slice(payload);
             self.meta[i] = Some(copy);
         }
         Ok(())
@@ -974,7 +993,7 @@ impl<'a> Decoder<'a> {
     fn decode_raw(
         &mut self,
         layout: Option<export::PackedLayout>,
-    ) -> Result<Option<Source>, Failure> {
+    ) -> Result<Option<Next>, Failure> {
         let hs = self.scanned();
 
         if !self.eos {
@@ -1000,11 +1019,10 @@ impl<'a> Decoder<'a> {
         self.frame.height = 0;
 
         if hs.raw == Raw::Lossless {
-            self.lossless_decode(hs.raw_image_offset, hs.raw_image_size)
-                .map_err(|e| ("VP8L decode failed", e))?;
-            self.still_lossless = true;
-            self.converted_rows = self.frame_of(Source::Lossless).height;
-            return Ok(Some(Source::Lossless));
+            return Ok(Some(Next::Lossless(LosslessChunk {
+                offset: hs.raw_image_offset,
+                size: hs.raw_image_size,
+            })));
         }
         if hs.raw == Raw::AlphaAndLossy {
             if hs.raw_alpha_size == 0 {
@@ -1021,7 +1039,7 @@ impl<'a> Decoder<'a> {
         }
         self.vp8_lossy_decode_frame(hs.raw_image_offset, hs.raw_image_size)
             .map_err(|e| ("VP8 decode failed", e))?;
-        Ok(Some(Source::Lossy))
+        Ok(Some(Next::Decoded(Source::Lossy)))
     }
 }
 
@@ -1029,7 +1047,7 @@ impl Decoder<'_> {
     fn next_source(
         &mut self,
         layout: Option<export::PackedLayout>,
-    ) -> Result<Option<Source>, Failure> {
+    ) -> Result<Option<Next>, Failure> {
         let decoder = self;
 
         decoder.require_open()?;
@@ -1060,7 +1078,7 @@ impl Decoder<'_> {
         }
         if !decoder.still_done {
             if let Some(source) = decoder.still_ready.take() {
-                return Ok(Some(source));
+                return Ok(Some(Next::Decoded(source)));
             }
         }
         if decoder.scanned().raw != Raw::No {
@@ -1124,15 +1142,30 @@ impl Decoder<'_> {
                             .map_err(|e| ("VP8 decode failed", e))?;
 
                         if done {
-                            return Ok(Some(Source::Lossy));
+                            return Ok(Some(Next::Decoded(Source::Lossy)));
                         }
                     } else if decoder.still_lossless_pending(chunk_type) {
+                        // A borrowed destination cannot survive the next append. Keep
+                        // compressed bytes until we can decode into it in one pass.
+                        if layout.is_some()
+                            && !decoder.options.transforms()
+                            && !decoder.frame.vp8l.still_active()
+                        {
+                            return if avail == size {
+                                Ok(Some(Next::Lossless(LosslessChunk {
+                                    offset: payload_pos,
+                                    size,
+                                })))
+                            } else {
+                                Ok(None)
+                            };
+                        }
                         let done = decoder
                             .lossless_step(payload_pos, avail, size, false)
                             .map_err(|e| ("VP8L decode failed", e))?;
 
                         if done {
-                            return Ok(Some(Source::Lossless));
+                            return Ok(Some(Next::Decoded(Source::Lossless)));
                         }
                     }
                     return Ok(None); /* the rest of this chunk has not arrived yet */
@@ -1181,7 +1214,7 @@ impl Decoder<'_> {
                     };
 
                     ret.map_err(|e| ("VP8 decode failed", e))?;
-                    return Ok(Some(Source::Lossy));
+                    return Ok(Some(Next::Decoded(Source::Lossy)));
                 }
                 TAG_VP8L => {
                     if decoder.animation || decoder.still_done {
@@ -1194,14 +1227,14 @@ impl Decoder<'_> {
                                 done.then_some(()).ok_or(Error::InvalidData)
                             })
                             .map_err(|e| ("VP8L decode failed", e))?;
-                        return Ok(Some(Source::Lossless));
+                        return Ok(Some(Next::Decoded(Source::Lossless)));
                     }
                     decoder.frame.width = 0;
                     decoder.frame.height = 0;
-                    decoder
-                        .lossless_decode(payload_pos, size)
-                        .map_err(|e| ("VP8L decode failed", e))?;
-                    return Ok(Some(Source::Lossless));
+                    return Ok(Some(Next::Lossless(LosslessChunk {
+                        offset: payload_pos,
+                        size,
+                    })));
                 }
                 TAG_ANMF => {
                     if !decoder.animation
@@ -1222,13 +1255,28 @@ impl Decoder<'_> {
                         (ANIM_SUBFRAME, None) => Source::None,
                         _ => Source::Canvas,
                     };
-                    return Ok(Some(source));
+                    return Ok(Some(Next::Decoded(source)));
                 }
                 _ => {}
             }
         }
 
         Ok(None)
+    }
+
+    fn materialize(&mut self, next: Next) -> Result<Source, Failure> {
+        match next {
+            Next::Decoded(source) => Ok(source),
+            Next::Lossless(chunk) => {
+                self.lossless_decode(chunk.offset, chunk.size)
+                    .map_err(|e| ("VP8L decode failed", e))?;
+                if self.scanned().raw == Raw::Lossless {
+                    self.still_lossless = true;
+                    self.converted_rows = self.frame_of(Source::Lossless).height;
+                }
+                Ok(Source::Lossless)
+            }
+        }
     }
 
     pub fn next_picture<'o>(
@@ -1238,6 +1286,7 @@ impl Decoder<'_> {
         let Some(source) = self.next_source(None)? else {
             return Ok(false);
         };
+        let source = self.materialize(source)?;
         if !self.animation {
             return if source == Source::Lossless {
                 self.emit_still_lossless(out)
@@ -1271,6 +1320,36 @@ impl Decoder<'_> {
         else {
             return Ok(None);
         };
+        if let Next::Lossless(chunk) = source {
+            if !self.options.transforms() {
+                let (width, height) = (self.canvas_width, self.canvas_height);
+                let pack = convert::format_packer(&self.ydsp, format as i32)
+                    .ok_or(("cannot pack frame", Error::Unsupported))?;
+                self.frame
+                    .vp8l
+                    .decode_into(
+                        self.input.chunk(chunk.offset, chunk.size),
+                        dst,
+                        stride,
+                        (width, height),
+                        pack,
+                    )
+                    .map_err(|e| ("VP8L decode failed", e))?;
+                self.frame.lossless_canvas_out();
+                self.still_done = true;
+                self.still_lossless = true;
+                self.delivered_lossless = Some(chunk);
+                let mut out = Handout::default();
+                export_own(
+                    &self.export_settings(),
+                    Frame::packed(dst, stride, width, height, format),
+                    format as i32,
+                    &mut out,
+                );
+                return Ok(Some(out));
+            }
+        }
+        let source = self.materialize(source)?;
         let set = self.export_settings();
         let (targets, src) = self.export_parts(source);
         match export::export_into(&set, targets, src, format, dst, stride) {
@@ -1301,6 +1380,13 @@ impl Decoder<'_> {
 
         decoder.require_open()?;
 
+        if let Some(chunk) = decoder.delivered_lossless {
+            if decoder.input.size() == 0 {
+                return Ok(false);
+            }
+            decoder.materialize(Next::Lossless(chunk))?;
+            decoder.delivered_lossless = None;
+        }
         let set = decoder.export_settings();
 
         if decoder.still_lossless && decoder.frame.vp8l.still_active() {
@@ -1705,6 +1791,54 @@ mod tests {
         out.extend_from_slice(b"WEBP");
         out.extend(payload);
         out
+    }
+
+    #[test]
+    fn metadata_requires_a_complete_top_level_chunk_inside_riff() {
+        for (kind, tag) in [(1, b"ICCP"), (2, b"EXIF"), (4, b"XMP ")] {
+            let mut header = chunk(tag, b"12345678");
+            header[4..8].copy_from_slice(&(1_u32 << 20).to_le_bytes());
+            let mut truncated = riff_lossless();
+            truncated.extend_from_slice(&header);
+            let declared = truncated.len() as u32 - 8 + (1 << 20) - 8;
+            truncated[4..8].copy_from_slice(&declared.to_le_bytes());
+            let mut decoder = Decoder::new();
+            assert_eq!(decoder.open(&truncated), Err(Error::Truncated));
+            decoder.open_stream().unwrap();
+            decoder.append(&truncated).unwrap();
+            assert_eq!(decoder.metadata(kind).unwrap(), None);
+            assert_eq!(decoder.scanned().meta_size, [0; METADATA_NB]);
+            assert_eq!(decoder.end_of_stream(), Err(Error::Truncated));
+
+            let mut outside = riff_lossless();
+            outside.extend_from_slice(&header);
+            let mut trailing = riff_lossless();
+            trailing.extend(chunk(tag, b"outside"));
+            let mut nested = chunk(b"VP8L", RAW_LOSSLESS);
+            nested.extend(chunk(tag, b"nested"));
+            let inside_frame = animation(&nested, 2, 2);
+            let mut nested_short = chunk(b"VP8L", RAW_LOSSLESS);
+            nested_short.extend_from_slice(&header);
+            let inside_frame_short = animation(&nested_short, 2, 2);
+            for file in [&outside, &trailing, &inside_frame, &inside_frame_short] {
+                decoder.open(file).unwrap();
+                assert_eq!(decoder.metadata(kind).unwrap(), None);
+                assert_eq!(decoder.scanned().meta_size, [0; METADATA_NB]);
+                decoder.open_stream().unwrap();
+                for part in file.chunks(7) {
+                    decoder.append(part).unwrap();
+                    assert_eq!(decoder.metadata(kind).unwrap(), None);
+                }
+                decoder.end_of_stream().unwrap();
+                assert_eq!(decoder.metadata(kind).unwrap(), None);
+            }
+            let mut valid = riff_lossless();
+            valid.extend(chunk(tag, b"present"));
+            let len = valid.len() as u32 - 8;
+            valid[4..8].copy_from_slice(&len.to_le_bytes());
+            decoder.open(&valid).unwrap();
+            assert_eq!(decoder.metadata(kind).unwrap(), Some(&b"present"[..]));
+        }
     }
 
     #[test]

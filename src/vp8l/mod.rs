@@ -5,7 +5,7 @@ pub mod transform;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use zerocopy::IntoBytes;
+use zerocopy::{FromBytes, IntoBytes};
 
 use crate::dsp::filters::UnfilterFn;
 use crate::dsp::vp8l::Vp8lDsp;
@@ -753,19 +753,22 @@ impl Decoder {
                 ..
             } = &mut image[role];
 
-            return entropy::decode_pixels(entropy::Args {
-                gb,
-                buf,
-                pic: storage,
-                groups,
-                arena,
-                cache: color_cache,
-                cache_bits: *color_cache_bits,
-                reduced_width: None,
-                entropy: None,
-                st: resume,
-                resumable,
-            });
+            return entropy::decode_pixels(
+                &mut storage.data[..],
+                entropy::Args {
+                    gb,
+                    buf,
+                    width: storage.width as usize,
+                    height: storage.height as usize,
+                    groups,
+                    arena,
+                    cache: color_cache,
+                    cache_bits: *color_cache_bits,
+                    entropy: None,
+                    st: resume,
+                    resumable,
+                },
+            );
         }
 
         let pic = target_picture(target, argb, alpha_argb);
@@ -876,6 +879,102 @@ impl Decoder {
             img.clear();
         }
         ret
+    }
+
+    /// The caller's rows first hold the coded ARGB raster so overlapping LZ77
+    /// references can reach any earlier pixel. Only after entropy decoding
+    /// completes may inverse transforms and swizzling overwrite those pixels.
+    pub(crate) fn decode_into(
+        &mut self,
+        buf: &[u8],
+        dst: &mut [u8],
+        stride: usize,
+        dimensions: (i32, i32),
+        pack: crate::dsp::yuv::RowFn,
+    ) -> Result<()> {
+        self.argb.release();
+        self.out.release();
+        let result = self.decode_into_inner(buf, dst, stride, dimensions, pack);
+        for img in &mut self.image {
+            img.clear();
+        }
+        result
+    }
+
+    fn decode_into_inner(
+        &mut self,
+        buf: &[u8],
+        dst: &mut [u8],
+        stride: usize,
+        dimensions: (i32, i32),
+        pack: crate::dsp::yuv::RowFn,
+    ) -> Result<()> {
+        if crate::container::bitstream_size(crate::container::TAG_VP8L, buf, buf.len())
+            != Some(dimensions)
+        {
+            return Err(Error::InvalidData);
+        }
+        let (width, height) = self.read_frame_header(buf, false)?;
+        let w = width as usize;
+        let h = height as usize;
+        let coded = self.reduced_width as usize;
+        let mut resume = Resume::default();
+        if let Some(pixels) = (stride == 4 * coded)
+            .then(|| <[u32]>::mut_from_bytes(&mut dst[..4 * coded * h]).ok())
+            .flatten()
+        {
+            decode_raster(
+                &mut self.gb,
+                buf,
+                &mut self.image,
+                pixels,
+                (coded, h),
+                &mut resume,
+                false,
+            )?;
+        } else {
+            let mut pixels = entropy::StridedPixels {
+                data: dst,
+                width: coded,
+                stride,
+            };
+            decode_raster(
+                &mut self.gb,
+                buf,
+                &mut self.image,
+                &mut pixels,
+                (coded, h),
+                &mut resume,
+                false,
+            )?;
+        }
+        let xf = Inverse {
+            dsp: &self.dsp,
+            side: &self.image[ROLE_PREDICTOR..],
+            list: &self.transforms[..self.nb_transforms],
+            packed: self.reduced_width,
+            width,
+            out_width: width,
+            out_height: height,
+        };
+        // DSP kernels accept aligned words. A row of scratch works even if
+        // the caller's first pixel or every other row is misaligned.
+        let predict = if xf.list.contains(&Transform::Predictor) {
+            2 * w + 1
+        } else {
+            0
+        };
+        grow(&mut self.scratch, predict + w, 0)?;
+        let (above, work) = self.scratch.split_at_mut(predict);
+        let work = &mut work[..w];
+        for (y, row) in dst.chunks_mut(stride).take(h).enumerate() {
+            work[..coded]
+                .as_mut_bytes()
+                .copy_from_slice(&row[..4 * coded]);
+            xf.rows(work, above, 0, w, y as i32, y as i32 + 1)?;
+            pack(&mut row[..4 * w], work.as_bytes());
+        }
+        Ok(())
     }
 
     fn decode_frame_inner(
@@ -1958,6 +2057,27 @@ fn decode_argb(
     resume: &mut Resume,
     resumable: bool,
 ) -> Result<Status> {
+    pic.stride = reduced_width as usize;
+    decode_raster(
+        gb,
+        buf,
+        coded,
+        &mut pic.data[..],
+        (pic.stride, pic.height as usize),
+        resume,
+        resumable,
+    )
+}
+
+fn decode_raster(
+    gb: &mut BitReader,
+    buf: &[u8],
+    coded: &mut [ImageContext],
+    pixels: &mut (impl entropy::Pixels + ?Sized),
+    (width, height): (usize, usize),
+    resume: &mut Resume,
+    resumable: bool,
+) -> Result<Status> {
     let (head, tail) = coded.split_at_mut(ROLE_ENTROPY);
     let ImageContext {
         color_cache,
@@ -1968,23 +2088,26 @@ fn decode_argb(
     } = &mut head[ROLE_ARGB];
     let ent = &tail[0];
 
-    entropy::decode_pixels(entropy::Args {
-        gb,
-        buf,
-        pic,
-        groups,
-        arena,
-        cache: color_cache,
-        cache_bits: *color_cache_bits,
-        reduced_width: Some(reduced_width),
-        entropy: (ent.size_reduction > 0).then(|| entropy::Entropy {
-            data: &ent.storage.data,
-            stride: ent.storage.stride,
-            bits: ent.size_reduction,
-        }),
-        st: resume,
-        resumable,
-    })
+    entropy::decode_pixels(
+        pixels,
+        entropy::Args {
+            gb,
+            buf,
+            width,
+            height,
+            groups,
+            arena,
+            cache: color_cache,
+            cache_bits: *color_cache_bits,
+            entropy: (ent.size_reduction > 0).then(|| entropy::Entropy {
+                data: &ent.storage.data,
+                stride: ent.storage.stride,
+                bits: ent.size_reduction,
+            }),
+            st: resume,
+            resumable,
+        },
+    )
 }
 
 /// What the inverse transforms read besides the pixels they rewrite, apart
@@ -2263,6 +2386,22 @@ mod tests {
             data[i / 8] |= bit << (i % 8);
         }
         data
+    }
+
+    #[test]
+    #[cfg(not(miri))]
+    fn caller_canvas_keeps_only_rows_for_inverse_transforms() {
+        let data = predicted_image(1);
+        let mut decoder = Decoder::new();
+        let mut dst = vec![0; 1024 * 1024 * 4];
+        decoder
+            .decode_into(&data, &mut dst, 4096, (1024, 1024), |d, s| {
+                d.copy_from_slice(s)
+            })
+            .unwrap();
+        assert_eq!(decoder.argb.data.capacity(), 0);
+        assert_eq!(decoder.out.data.capacity(), 0);
+        assert!(decoder.scratch.capacity() <= 3 * 1024 + 1);
     }
 
     #[test]

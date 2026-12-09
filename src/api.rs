@@ -417,7 +417,8 @@ impl<'a> Decoder<'a> {
     }
 
     /// The raw payload of a metadata chunk, or `None` if the image has none,
-    /// nothing is open, or a stream has not delivered it yet.
+    /// nothing is open, or a stream has not delivered it yet. Only complete
+    /// top-level payloads inside the RIFF boundary are copied.
     pub fn metadata(&mut self, kind: Metadata) -> Option<&[u8]> {
         let kind = match kind {
             Metadata::Iccp => 1,
@@ -464,6 +465,9 @@ impl<'a> Decoder<'a> {
     /// either format with [`set_format`](Self::set_format) first. Cropping,
     /// scaling and flipping apply as for [`next_frame`](Self::next_frame).
     /// The returned picture borrows only `dst` and carries the frame timing.
+    /// A native-size VP8L still with no output transforms can use `dst` as its
+    /// decode canvas. Packed pixels retain VP8L transparency even when VP8X
+    /// omits its alpha flag, including when scaling.
     ///
     /// `stride` is the distance in bytes between row starts. It must be at
     /// least four times the output width. The last row needs no trailing
@@ -595,6 +599,31 @@ mod tests {
         drop(d);
         assert_eq!(frame.row(0, 0), frame.row(0, 1));
         assert_eq!(frame.row(0, 0).as_ptr(), out.as_ptr());
+    }
+
+    #[test]
+    fn native_caller_buffer_uses_no_internal_output_canvas() {
+        let mut d = Decoder::new();
+        d.set_format(Format::Bgra).unwrap();
+        d.open_stream().unwrap();
+        d.update(ONE_PIXEL[..24].to_vec()).unwrap();
+        let mut pixel = [0xaa; 5];
+        assert!(d.next_frame_into(&mut pixel[1..], 5).unwrap().is_none());
+        d.update(ONE_PIXEL.to_vec()).unwrap();
+        assert!(d.next_frame_into(&mut pixel[1..], 5).unwrap().is_some());
+        assert_eq!(pixel[0], 0xaa);
+        assert!(d.inner.frame.lossless_out.is_none());
+        assert!(d
+            .inner
+            .frame
+            .vp8l
+            .picture(crate::vp8l::Target::Argb)
+            .is_empty());
+        assert!(d.inner.output.is_empty());
+        assert!(d.inner.transformed.is_empty());
+        let (frame, rows) = d.partial_frame().unwrap().unwrap();
+        assert_eq!(rows, 1);
+        assert_eq!(frame.row(0, 0), &pixel[1..]);
     }
 
     #[test]

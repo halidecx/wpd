@@ -581,6 +581,79 @@ fn caller_buffer_matches_borrowed_pixels_and_frame_timing() {
 }
 
 #[test]
+fn native_lossless_caller_rows_match_the_corpus() {
+    for path in corpus() {
+        let data = fs::read(&path).unwrap();
+        if wpd::api::info(&data).unwrap().coding != wpd::api::Coding::Lossless {
+            continue;
+        }
+        for (format, padding, offset) in [(Format::Rgba, 0, 0), (Format::Bgra, 3, 1)] {
+            let mut decoder = Decoder::new();
+            decoder.set_format(format).unwrap();
+            decoder.open_borrowed(&data).unwrap();
+            let frame = decoder.next_frame().unwrap().unwrap();
+            let row_bytes = frame.width() as usize * 4;
+            let height = frame.height() as usize;
+            let expected: Vec<u8> = frame.rows_of(0).flatten().copied().collect();
+            decoder.rewind().unwrap();
+            let stride = row_bytes + padding;
+            let end = offset + (height - 1) * stride + row_bytes;
+            let mut dst = vec![0xa5; end + 1];
+            let output = decoder
+                .next_frame_into(&mut dst[offset..end], stride)
+                .unwrap()
+                .unwrap();
+            assert!(
+                output.rows_of(0).eq(expected.chunks_exact(row_bytes)),
+                "{}",
+                path.display()
+            );
+            assert!(dst[..offset].iter().chain(&dst[end..]).all(|&b| b == 0xa5));
+            assert!(dst[offset..end]
+                .chunks(stride)
+                .all(|r| r[row_bytes..].iter().all(|&b| b == 0xa5)));
+            let (partial, rows) = decoder.partial_frame().unwrap().unwrap();
+            assert_eq!(rows as usize, height);
+            assert!(partial.rows_of(0).eq(expected.chunks_exact(row_bytes)));
+        }
+    }
+}
+
+#[test]
+fn vp8l_transparency_survives_an_unset_vp8x_alpha_flag() {
+    // Four RGBA (210, 100, 40, 80) pixels. The expected values come from
+    // WebPDecode with MODE_RGBA, including its rounding when scaling to 1x1.
+    let data = b"RIFF\x30\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0\x01\0\0\x01\0\0VP8L\x11\0\0\0\x2f\x01\x40\x00\x10\x07\x50\xb2\x4a\x17\xa5\x50\x81\x88\xe8\x7f\0\0";
+    for (scale, rgba) in [
+        (None, [210, 100, 40, 80]),
+        (Some((1, 1)), [210, 99, 41, 80]),
+    ] {
+        for format in [Format::Rgba, Format::Bgra] {
+            let mut expected = rgba;
+            if format == Format::Bgra {
+                expected.swap(0, 2);
+            }
+            let mut decoder = Decoder::new();
+            decoder.set_format(format).unwrap();
+            decoder
+                .set_options(Options {
+                    scale,
+                    ..Default::default()
+                })
+                .unwrap();
+            decoder.open_borrowed(data).unwrap();
+            let mut dst = [0; 16];
+            let frame = decoder.next_frame_into(&mut dst, 8).unwrap().unwrap();
+            assert!(frame.rows_of(0).all(|row| row
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| *pixel == expected)));
+        }
+    }
+}
+
+#[test]
 #[cfg(not(miri))]
 fn short_animation_buffer_allows_retry_with_a_different_alpha_format() {
     let bytes = fs::read(
