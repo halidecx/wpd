@@ -187,6 +187,16 @@ static void check_premultiply_row_4444(premultiply_4444_row_func func,
             if (memcmp(rgba0, rgba1, sizeof(rgba0)))
                 fail();
         }
+        for (int hi = 0; hi < 256; hi++) {
+            for (int lo = 0; lo < 256; lo++) {
+                rgba0[2 * lo] = rgba1[2 * lo] = (uint8_t)lo;
+                rgba0[2 * lo + 1] = rgba1[2 * lo + 1] = (uint8_t)hi;
+            }
+            call_ref(rgba0, 256);
+            call_new(rgba1, 256);
+            if (memcmp(rgba0, rgba1, 2 * 256))
+                fail();
+        }
         bench_new(rgba1, MAX_PIXELS);
     }
 }
@@ -263,13 +273,18 @@ static void check_argb_to_uv(WPDYUVDSP *dsp) {
             const int n = row_lengths[i];
 
             for (int weight = 0; weight < 2; weight++)
-                for (int alpha = 0; alpha < 3; alpha++)
+                for (int alpha = 0; alpha < 4; alpha++)
                     for (int pair = 0; pair < 2; pair++) {
                         const ptrdiff_t stride = pair ? 4 * MAX_PIXELS : 0;
                         const int       uv     = (n + 1) / 2;
 
                         for (int x = 0; x < 8 * MAX_PIXELS; x++)
                             argb[x] = (uint8_t)rnd();
+                        if (alpha == 2) {
+                            const uint32_t pixel = rnd();
+                            for (int x = 0; x < 8 * MAX_PIXELS; x += 4)
+                                WPD_WN32A(argb + x, pixel);
+                        }
                         if (alpha < 2)
                             for (int x = 0; x < 8 * MAX_PIXELS; x += 4)
                                 argb[x] = alpha ? 0xff : 0;
@@ -331,6 +346,20 @@ static void check_premultiply_row(WPDYUVDSP *dsp) {
                         fail();
                 }
 
+        for (int first = 0; first < 2; first++) {
+            for (int a = 0; a < 256; a++) {
+                for (int c = 0; c < 256; c++) {
+                    memset(argb0 + 4 * c, c, 4);
+                    argb0[4 * c + (first ? 0 : 3)] = (uint8_t)a;
+                }
+                memcpy(argb1, argb0, 4 * 256);
+                call_ref(argb0, first, 256);
+                call_new(argb1, first, 256);
+                if (memcmp(argb0, argb1, 4 * 256))
+                    fail();
+            }
+        }
+
         for (int x = 0; x < 4 * MAX_PIXELS; x += 4) {
             WPD_WN32A(argb1 + x, rnd());
             /* mostly binary alpha in runs, as animations tend to have */
@@ -347,7 +376,16 @@ static void check_multiply_row(WPDYUVDSP *dsp) {
     declare_func(void, uint8_t *, const uint8_t *, int);
 
     if (check_func(dsp->multiply_row, "multiply_row")) {
-        /* Every (value, alpha) pair fits in one 256-wide sweep. */
+        for (int a = 0; a < 256; a++) {
+            memset(alpha, a, 256);
+            for (int x = 0; x < 256; x++) row0[x] = row1[x] = (uint8_t)x;
+            call_ref(row0, alpha, 256);
+            call_new(row1, alpha, 256);
+            if (memcmp(row0, row1, 256))
+                fail();
+        }
+
+        /* Exercise tails and preserve the guard for every alpha. */
         for (int a = 0; a < 256; a++) {
             const int n =
                 row_lengths[a % (sizeof(row_lengths) / sizeof(*row_lengths))];
@@ -643,16 +681,31 @@ static void check_premultiply_regimes(WPDYUVDSP *dsp) {
     }
 }
 
-static void check_premultiply_argb_regimes(WPDYUVDSP *dsp) {
+static void check_premultiply_argb_regimes(multiply_argb_row_func func,
+                                           const char            *name) {
     LOCAL_ALIGNED_16(uint8_t, row0, [4 * MAX_PIXELS]);
     LOCAL_ALIGNED_16(uint8_t, row1, [4 * MAX_PIXELS]);
     static const char *names[] = {"random", "opaque", "clear", "binary"};
     declare_func(void, uint8_t *, int);
 
+    if (check_func(func, "%s_all_values", name)) {
+        uint8_t ref[4 * 257], opt[4 * 257];
+        for (int a = 0; a < 256; a++) {
+            for (int x = 0; x < 257; x++) {
+                ref[4 * x + 0] = (uint8_t)a;
+                ref[4 * x + 1] = (uint8_t)x;
+                ref[4 * x + 2] = (uint8_t)(255 - x);
+                ref[4 * x + 3] = (uint8_t)(x + a);
+            }
+            memcpy(opt, ref, sizeof(ref));
+            call_ref(ref, 257);
+            call_new(opt, 257);
+            if (memcmp(opt, ref, sizeof(ref)))
+                fail();
+        }
+    }
     for (int regime = 0; regime < 4; regime++) {
-        if (check_func(dsp->premultiply_argb_row,
-                       "premultiply_argb_row_%s",
-                       names[regime])) {
+        if (check_func(func, "%s_%s", name, names[regime])) {
             for (int x = 0; x < 4 * MAX_PIXELS; x++) row0[x] = (uint8_t)rnd();
             for (int x = 0; x < 4 * MAX_PIXELS; x += 4) {
                 if (regime == 1)
@@ -806,7 +859,10 @@ void checkasm_check_yuvdsp(void) {
     report("premultiply_row");
     check_multiply_row(&dsp);
     check_premultiply_argb_row(&dsp);
-    check_premultiply_argb_regimes(&dsp);
+    check_premultiply_argb_regimes(dsp.premultiply_argb_row,
+                                   "premultiply_argb_row");
+    check_premultiply_argb_regimes(dsp.unpremultiply_argb_row,
+                                   "unpremultiply_argb_row");
     report("multiply_row");
     check_argb_to_y(&dsp);
     report("argb_to_y");

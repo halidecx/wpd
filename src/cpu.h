@@ -53,7 +53,7 @@ static wpd_always_inline unsigned wpd_get_default_cpu_flags(void) {
 #ifdef __ARM_FEATURE_MATMUL_INT8
     flags |= WPD_ARM_CPU_FLAG_I8MM;
 #endif
-#ifdef WPD_ARM_ARMV6_ASM
+#if WPD_ARCH_ARM && defined(__ARM_ARCH) && __ARM_ARCH >= 6
     flags |= WPD_ARM_CPU_FLAG_ARMV6;
 #endif
 #elif WPD_ARCH_X86

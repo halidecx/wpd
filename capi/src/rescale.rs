@@ -58,7 +58,7 @@ pub unsafe extern "C" fn wpd_rescale_plane(
     if dst.is_null() || src.is_null() || work.is_null() {
         return;
     }
-    if work as usize % std::mem::align_of::<u32>() != 0 {
+    if !(work as usize).is_multiple_of(std::mem::align_of::<u32>()) {
         return;
     }
 

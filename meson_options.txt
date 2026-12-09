@@ -1,7 +1,7 @@
 option('enable_asm',
     type: 'boolean',
     value: true,
-    description: 'Build asm files, if available')
+    description: 'Enable fearless_simd kernels')
 
 option('libwebp',
     type: 'combo',

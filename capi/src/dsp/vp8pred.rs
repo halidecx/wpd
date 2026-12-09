@@ -1,6 +1,10 @@
 use std::slice;
 
-use wpd::dsp::vp8pred as k;
+use wpd::dsp::vp8pred::{
+    Vp8Pred, DC_128_PRED8X8, DC_PRED, DIAG_DOWN_LEFT_PRED, HOR_PRED8X8, HOR_UP_PRED,
+    LEFT_DC_PRED8X8, PLANE_PRED8X8, VERT_LEFT_PRED, VERT_PRED,
+};
+struct Scalar;
 
 pub type Pred4x4Fn = unsafe extern "C" fn(*mut u8, *const u8, isize);
 pub type PredFn = unsafe extern "C" fn(*mut u8, isize);
@@ -15,108 +19,98 @@ pub struct VP8PredContext {
     pub pred16x16: [PredFn; PRED8X8_COUNT],
 }
 
-macro_rules! pred4x4_entry {
-    ($name:ident, $k:expr, $rows:expr, $cols:expr) => {
-        unsafe extern "C" fn $name(src: *mut u8, _tr: *const u8, stride: isize) {
-            let s = stride as usize;
-            let o = $rows * s + $cols;
-            // SAFETY: the caller (checkasm) passes `src` with a positive
-            // `stride` inside a buffer covering the 4x4 block plus its `$rows`
-            // edge rows above and `$cols` edge columns left: `[src - o, src + 3 * s + 4)`.
-            let buf = unsafe { slice::from_raw_parts_mut(src.sub(o), o + 3 * s + 4) };
-
-            $k(buf, o, s);
-        }
-    };
+trait Predictors {
+    fn table() -> Vp8Pred;
 }
-
-macro_rules! pred4x4_tr_entry {
-    ($name:ident, $k:expr, $rows:expr, $cols:expr) => {
-        unsafe extern "C" fn $name(src: *mut u8, tr: *const u8, stride: isize) {
-            let s = stride as usize;
-            let o = $rows * s + $cols;
-
-            // SAFETY: as for `pred4x4_entry`, `[src - o, src + 3 * s + 4)` is
-            // one writable buffer; `tr` is valid for 4 readable bytes outside
-            // it (checkasm keeps its top-right samples apart from `src`).
-            unsafe {
-                let buf = slice::from_raw_parts_mut(src.sub(o), o + 3 * s + 4);
-
-                $k(buf, o, s, &*tr.cast::<[u8; 4]>());
-            }
-        }
-    };
-}
-
-macro_rules! pred_entry {
-    ($name:ident, $k:expr, $n:expr, $rows:expr, $cols:expr) => {
-        unsafe extern "C" fn $name(src: *mut u8, stride: isize) {
-            let s = stride as usize;
-            let o = $rows * s + $cols;
-            let buf =
-                // SAFETY: the caller (checkasm) passes `src` with a positive
-                // `stride` inside a buffer covering the `$n`x`$n` block plus
-                // its edges: `[src - o, src + ($n - 1) * s + $n)`.
-                unsafe { slice::from_raw_parts_mut(src.sub(o), o + ($n - 1) * s + $n) };
-
-            $k(buf, o, s);
-        }
-    };
-}
-
-pred4x4_tr_entry!(vertical_c, k::pred4x4_vertical, 1, 1);
-pred4x4_entry!(horizontal_c, k::pred4x4_horizontal, 1, 1);
-pred4x4_entry!(dc_c, k::pred4x4_dc, 1, 0);
-pred4x4_tr_entry!(down_left_c, k::pred4x4_down_left, 1, 0);
-pred4x4_entry!(down_right_c, k::pred4x4_down_right, 1, 1);
-pred4x4_entry!(vertical_right_c, k::pred4x4_vertical_right, 1, 1);
-pred4x4_entry!(horizontal_down_c, k::pred4x4_horizontal_down, 1, 1);
-pred4x4_tr_entry!(vertical_left_c, k::pred4x4_vertical_left, 1, 0);
-pred4x4_entry!(horizontal_up_c, k::pred4x4_horizontal_up, 0, 1);
-pred4x4_entry!(tm4x4_c, k::pred_tm::<4>, 1, 1);
-
-pred_entry!(dc8_c, k::pred_dc::<8>, 8, 1, 0);
-pred_entry!(horizontal8_c, k::pred_horizontal::<8>, 8, 0, 1);
-pred_entry!(vertical8_c, k::pred_vertical::<8>, 8, 1, 0);
-pred_entry!(tm8_c, k::pred_tm::<8>, 8, 1, 1);
-pred_entry!(left_dc8_c, k::pred_left_dc::<8>, 8, 0, 1);
-pred_entry!(top_dc8_c, k::pred_top_dc::<8>, 8, 1, 0);
-pred_entry!(dc128_8_c, k::pred_dc128::<8>, 8, 0, 0);
-
-pred_entry!(dc16_c, k::pred_dc::<16>, 16, 1, 0);
-pred_entry!(horizontal16_c, k::pred_horizontal::<16>, 16, 0, 1);
-pred_entry!(vertical16_c, k::pred_vertical::<16>, 16, 1, 0);
-pred_entry!(tm16_c, k::pred_tm::<16>, 16, 1, 1);
-pred_entry!(left_dc16_c, k::pred_left_dc::<16>, 16, 0, 1);
-pred_entry!(top_dc16_c, k::pred_top_dc::<16>, 16, 1, 0);
-pred_entry!(dc128_16_c, k::pred_dc128::<16>, 16, 0, 0);
-
-#[cfg(all(
-    feature = "asm",
-    any(
-        target_arch = "x86",
-        target_arch = "x86_64",
-        target_arch = "aarch64",
-        target_arch = "arm"
-    )
-))]
-fn init_asm(p: &mut VP8PredContext) {
-    let t = wpd::asm::vp8pred::raw_table(wpd::cpu::flags());
-
-    for (slot, entry) in p.pred4x4.iter_mut().zip(t.pred4x4) {
-        if let Some(f) = entry {
-            *slot = f;
-        }
+impl Predictors for Scalar {
+    fn table() -> Vp8Pred {
+        Vp8Pred::scalar()
     }
-    for (slot, entry) in p.pred8x8.iter_mut().zip(t.pred8x8) {
-        if let Some(f) = entry {
-            *slot = f;
-        }
+}
+#[cfg(feature = "asm")]
+impl<S: wpd::simd::Backend> Predictors for S {
+    fn table() -> Vp8Pred {
+        wpd::simd::vp8pred::table::<S>()
     }
-    for (slot, entry) in p.pred16x16.iter_mut().zip(t.pred16x16) {
-        if let Some(f) = entry {
-            *slot = f;
-        }
+}
+unsafe extern "C" fn raw_block<B: Predictors, const N: usize, const MODE: usize>(
+    src: *mut u8,
+    stride: isize,
+) {
+    let stride = stride as usize;
+    let o = match MODE {
+        PLANE_PRED8X8 => stride + 1,
+        HOR_PRED8X8 | LEFT_DC_PRED8X8 => 1,
+        DC_128_PRED8X8 => 0,
+        _ => stride,
+    };
+    // SAFETY: checkasm supplies the NxN block and the edges read by this mode.
+    let buf =
+        unsafe { slice::from_raw_parts_mut(src.sub(o), o + (N - 1) * stride + N) };
+    let table = B::table();
+    let f = if N == 8 {
+        table.pred8x8[MODE]
+    } else {
+        table.pred16x16[MODE]
+    };
+    f(buf, o, stride);
+}
+
+unsafe extern "C" fn raw4<B: Predictors, const MODE: usize>(
+    src: *mut u8,
+    tr: *const u8,
+    stride: isize,
+) {
+    let stride = stride as usize;
+    let o = match MODE {
+        HOR_UP_PRED => 1,
+        DIAG_DOWN_LEFT_PRED | DC_PRED | VERT_LEFT_PRED => stride,
+        _ => stride + 1,
+    };
+    let tr = if matches!(MODE, VERT_PRED | DIAG_DOWN_LEFT_PRED | VERT_LEFT_PRED) {
+        // SAFETY: these modes require four readable top-right samples. Copy them
+        // before writing the destination block.
+        unsafe { tr.cast::<[u8; 4]>().read() }
+    } else {
+        [0; 4]
+    };
+    // SAFETY: the caller supplies the 4x4 block and the edges used by this mode.
+    let buf = unsafe { slice::from_raw_parts_mut(src.sub(o), o + 3 * stride + 4) };
+    (B::table().pred4x4[MODE])(buf, o, stride, &tr);
+}
+
+fn table<B: Predictors>() -> VP8PredContext {
+    VP8PredContext {
+        pred4x4: [
+            raw4::<B, 0>,
+            raw4::<B, 1>,
+            raw4::<B, 2>,
+            raw4::<B, 3>,
+            raw4::<B, 4>,
+            raw4::<B, 5>,
+            raw4::<B, 6>,
+            raw4::<B, 7>,
+            raw4::<B, 8>,
+            raw4::<B, 9>,
+        ],
+        pred8x8: [
+            raw_block::<B, 8, 0>,
+            raw_block::<B, 8, 1>,
+            raw_block::<B, 8, 2>,
+            raw_block::<B, 8, 3>,
+            raw_block::<B, 8, 4>,
+            raw_block::<B, 8, 5>,
+            raw_block::<B, 8, 6>,
+        ],
+        pred16x16: [
+            raw_block::<B, 16, 0>,
+            raw_block::<B, 16, 1>,
+            raw_block::<B, 16, 2>,
+            raw_block::<B, 16, 3>,
+            raw_block::<B, 16, 4>,
+            raw_block::<B, 16, 5>,
+            raw_block::<B, 16, 6>,
+        ],
     }
 }
 
@@ -128,50 +122,11 @@ fn init_asm(p: &mut VP8PredContext) {
 /// `VP8PredContext`. Its previous contents are overwritten without being read.
 #[no_mangle]
 pub unsafe extern "C" fn ff_vp8_pred_init(p: *mut VP8PredContext) {
-    #[allow(unused_mut)]
-    let mut table = VP8PredContext {
-        pred4x4: [
-            vertical_c,
-            horizontal_c,
-            dc_c,
-            down_left_c,
-            down_right_c,
-            vertical_right_c,
-            horizontal_down_c,
-            vertical_left_c,
-            horizontal_up_c,
-            tm4x4_c,
-        ],
-        pred8x8: [
-            dc8_c,
-            horizontal8_c,
-            vertical8_c,
-            tm8_c,
-            left_dc8_c,
-            top_dc8_c,
-            dc128_8_c,
-        ],
-        pred16x16: [
-            dc16_c,
-            horizontal16_c,
-            vertical16_c,
-            tm16_c,
-            left_dc16_c,
-            top_dc16_c,
-            dc128_16_c,
-        ],
-    };
-
-    #[cfg(all(
-        feature = "asm",
-        any(
-            target_arch = "x86",
-            target_arch = "x86_64",
-            target_arch = "aarch64",
-            target_arch = "arm"
-        )
-    ))]
-    init_asm(&mut table);
+    #[cfg(feature = "asm")]
+    let table = wpd::with_simd_backend!(wpd::cpu::flags(), |S| table::<S>())
+        .unwrap_or_else(table::<Scalar>);
+    #[cfg(not(feature = "asm"))]
+    let table = table::<Scalar>();
 
     // SAFETY: `p` is valid for a write of one `VP8PredContext` per this
     // function's `# Safety` contract.

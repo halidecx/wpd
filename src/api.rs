@@ -41,7 +41,7 @@ pub enum Metadata {
     Xmp,
 }
 
-/// A decoded picture, borrowed from the [`Decoder`] that produced it.
+/// A decoded picture borrowing its pixels from the decoder or the caller's buffer.
 pub struct Picture<'a> {
     out: Handout<'a>,
 }
@@ -318,6 +318,13 @@ impl<'a> Decoder<'a> {
         self.driver().set_core_options(options)
     }
 
+    /// Permit a missing final RIFF pad byte, including the pad after the
+    /// last subchunk of an animation frame. Strict parsing is the default.
+    /// Set before opening a file or finishing a stream.
+    pub fn set_allow_missing_final_padding(&mut self, allow: bool) {
+        self.driver().allow_missing_final_padding = allow;
+    }
+
     /// Open a complete image, copying it.
     ///
     /// # Errors
@@ -410,7 +417,8 @@ impl<'a> Decoder<'a> {
     }
 
     /// The raw payload of a metadata chunk, or `None` if the image has none,
-    /// nothing is open, or a stream has not delivered it yet.
+    /// nothing is open, or a stream has not delivered it yet. Only complete
+    /// top-level payloads inside the RIFF boundary are copied.
     pub fn metadata(&mut self, kind: Metadata) -> Option<&[u8]> {
         let kind = match kind {
             Metadata::Iccp => 1,
@@ -446,6 +454,39 @@ impl<'a> Decoder<'a> {
         match self.inner.next_picture(&mut out) {
             Ok(false) => Ok(None),
             Ok(true) => Ok(Some(Picture { out })),
+            Err(failure) => {
+                self.failed = Some(driver::described(failure));
+                Err(failure.1)
+            }
+        }
+    }
+
+    /// Decode the next frame into caller-owned BGRA or RGBA pixels. Select
+    /// either format with [`set_format`](Self::set_format) first. Cropping,
+    /// scaling and flipping apply as for [`next_frame`](Self::next_frame).
+    /// The returned picture borrows only `dst` and carries the frame timing.
+    /// A native-size VP8L still with no output transforms can use `dst` as its
+    /// decode canvas. Packed pixels retain VP8L transparency even when VP8X
+    /// omits its alpha flag, including when scaling.
+    ///
+    /// `stride` is the distance in bytes between row starts. It must be at
+    /// least four times the output width. The last row needs no trailing
+    /// padding. Bytes outside the visible rows are left untouched.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidArgument`] for another output format, or
+    /// [`Error::BufferTooSmall`] if the stride or slice cannot hold the
+    /// picture. A short buffer can be replaced and the same frame retried.
+    /// Input and transform errors are as for [`next_frame`](Self::next_frame).
+    pub fn next_frame_into<'d>(
+        &mut self,
+        dst: &'d mut [u8],
+        stride: usize,
+    ) -> Result<Option<Picture<'d>>> {
+        self.failed = None;
+        match self.inner.next_picture_into(dst, stride) {
+            Ok(out) => Ok(out.map(|out| Picture { out })),
             Err(failure) => {
                 self.failed = Some(driver::described(failure));
                 Err(failure.1)
@@ -529,6 +570,100 @@ mod tests {
         b'8', b'L', 0x0e, 0, 0, 0, 0x2f, 0x00, 0x00, 0x00, 0x00, 0x07, 0x10, 0x11,
         0x11, 0x88, 0x88, 0xfe, 0x07, 0x00,
     ];
+
+    #[test]
+    fn caller_buffer_checks_stride_and_survives_decoder_drop() {
+        let mut out = [0; 16];
+        let mut d = Decoder::new();
+        d.open_borrowed(ONE_PIXEL).unwrap();
+        assert!(matches!(
+            d.next_frame_into(&mut out, 4),
+            Err(Error::InvalidArgument)
+        ));
+        d.set_format(Format::Rgba).unwrap();
+        d.set_options(Options {
+            scale: Some((2, 2)),
+            ..Options::default()
+        })
+        .unwrap();
+        for stride in [7, usize::MAX] {
+            assert!(matches!(
+                d.next_frame_into(&mut out, stride),
+                Err(Error::BufferTooSmall)
+            ));
+            assert!(d.inner.frame.lossless_out.is_none());
+        }
+        let frame = d.next_frame_into(&mut out, 8).unwrap().unwrap();
+        assert!(d.inner.transformed.is_empty());
+        assert!(d.inner.output.is_empty());
+        drop(d);
+        assert_eq!(frame.row(0, 0), frame.row(0, 1));
+        assert_eq!(frame.row(0, 0).as_ptr(), out.as_ptr());
+    }
+
+    #[test]
+    fn native_caller_buffer_uses_no_internal_output_canvas() {
+        let mut d = Decoder::new();
+        d.set_format(Format::Bgra).unwrap();
+        d.open_stream().unwrap();
+        d.update(ONE_PIXEL[..24].to_vec()).unwrap();
+        let mut pixel = [0xaa; 5];
+        assert!(d.next_frame_into(&mut pixel[1..], 5).unwrap().is_none());
+        d.update(ONE_PIXEL.to_vec()).unwrap();
+        assert!(d.next_frame_into(&mut pixel[1..], 5).unwrap().is_some());
+        assert_eq!(pixel[0], 0xaa);
+        assert!(d.inner.frame.lossless_out.is_none());
+        assert!(d
+            .inner
+            .frame
+            .vp8l
+            .picture(crate::vp8l::Target::Argb)
+            .is_empty());
+        assert!(d.inner.output.is_empty());
+        assert!(d.inner.transformed.is_empty());
+        let (frame, rows) = d.partial_frame().unwrap().unwrap();
+        assert_eq!(rows, 1);
+        assert_eq!(frame.row(0, 0), &pixel[1..]);
+    }
+
+    #[test]
+    fn missing_final_padding_is_opt_in_and_requires_the_whole_payload() {
+        // Give the valid image an odd payload followed by its RIFF pad.
+        let mut data = ONE_PIXEL.to_vec();
+        data[4] += 2;
+        data[16] += 1;
+        data.extend([0, 0]);
+        let mut strict = Decoder::new();
+        strict.open(&data).unwrap();
+        data.pop();
+        assert_eq!(strict.open(&data), Err(Error::Truncated));
+        let mut d = Decoder::new();
+        d.set_allow_missing_final_padding(true);
+        for riff_size in [data.len() - 7, data.len() - 8] {
+            data[4..8].copy_from_slice(&(riff_size as u32).to_le_bytes());
+            d.open(&data).unwrap();
+            assert!(d.next_frame().unwrap().is_some());
+            d.open_stream().unwrap();
+            for bytes in data.chunks(3) {
+                d.append(bytes).unwrap();
+            }
+            d.end_of_stream().unwrap();
+            assert!(d.frame_info(0).unwrap().complete);
+            assert!(d.next_frame().unwrap().is_some());
+        }
+        // Bytes outside RIFF are ignored for both whole files and appends.
+        let mut with_trailer = data.clone();
+        with_trailer.extend([7, 8, 9]);
+        d.open(&with_trailer).unwrap();
+        assert!(d.next_frame().unwrap().is_some());
+        d.open_stream().unwrap();
+        d.append(&with_trailer).unwrap();
+        d.end_of_stream().unwrap();
+        assert!(d.next_frame().unwrap().is_some());
+        assert_eq!(d.open(&data[..data.len() - 1]), Err(Error::Truncated));
+        data[4] += 2;
+        assert_eq!(d.open(&data), Err(Error::Truncated));
+    }
 
     #[test]
     fn a_still_decodes_to_one_picture_and_then_ends() {

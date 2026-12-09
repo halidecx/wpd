@@ -21,8 +21,9 @@ pub type ChromaRowFn<const N: usize = 10> =
 
 /// Each pair reads eleven samples, including the caller's replicated edges.
 /// Q6 intermediates keep sub-byte precision and overshoot without clipping.
+#[inline(always)]
 pub fn chroma_horizontal(dst: &mut [i16], src: &[u8]) {
-    for (i, pair) in dst.chunks_exact_mut(2).enumerate() {
+    for (i, pair) in dst.as_chunks_mut::<2>().0.iter_mut().enumerate() {
         let mut even = 128;
         let mut odd = 128;
 
@@ -35,6 +36,7 @@ pub fn chroma_horizontal(dst: &mut [i16], src: &[u8]) {
     }
 }
 
+#[inline(always)]
 pub fn chroma_row<const L: usize>(
     dst: &mut [u8],
     y: &[u8],
@@ -80,8 +82,9 @@ pub type FastChromaRowFn = ChromaRowFn<4>;
 
 // Center chroma once per source row. The normalized vertical filter preserves
 // the offset exactly, avoiding a subtraction for every output pixel.
+#[inline(always)]
 pub fn fast_chroma_horizontal(dst: &mut [i16], src: &[u8]) {
-    for (i, pair) in dst.chunks_exact_mut(2).enumerate() {
+    for (i, pair) in dst.as_chunks_mut::<2>().0.iter_mut().enumerate() {
         let mut even = -128 * 64;
         let mut odd = -128 * 64;
 
@@ -94,6 +97,7 @@ pub fn fast_chroma_horizontal(dst: &mut [i16], src: &[u8]) {
     }
 }
 
+#[inline(always)]
 pub fn fast_chroma_row<const L: usize>(
     dst: &mut [u8],
     y: &[u8],
@@ -212,6 +216,7 @@ fn corner<const L: usize>(y: u8, near: u32, far: u32, out: &mut [u8]) {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[inline(always)]
 pub fn upsample_pairs<const L: usize>(
     top_y: &[u8],
     bottom_y: Option<&[u8]>,
@@ -274,8 +279,8 @@ pub fn upsample_pairs<const L: usize>(
     }
 }
 
-#[inline(always)]
 #[allow(clippy::too_many_arguments)]
+#[inline(always)]
 pub fn upsample_edge<const L: usize>(
     top_y: u8,
     bottom_y: Option<u8>,
@@ -295,73 +300,121 @@ pub fn upsample_edge<const L: usize>(
     }
 }
 
+#[inline(always)]
 pub fn dispatch_alpha_first(dst: &mut [u8], src: &[u8]) {
-    for (d, &a) in dst.chunks_exact_mut(4).zip(src) {
+    for (d, &a) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src) {
         d[0] = a;
     }
 }
 
+#[inline(always)]
 pub fn dispatch_alpha_last(dst: &mut [u8], src: &[u8]) {
-    for (d, &a) in dst.chunks_exact_mut(4).zip(src) {
+    for (d, &a) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src) {
         d[3] = a;
     }
 }
 
+#[inline(always)]
 pub fn pack_rgba(dst: &mut [u8], src: &[u8]) {
-    for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-        let pixel = u32::from_le_bytes(s.try_into().expect("chunks are 4 bytes"))
-            .rotate_right(8);
+    for (d, s) in dst
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(src.as_chunks::<4>().0)
+    {
+        let pixel = u32::from_le_bytes(*s).rotate_right(8);
         d.copy_from_slice(&pixel.to_le_bytes());
     }
 }
 
+#[inline(always)]
 pub fn pack_bgra(dst: &mut [u8], src: &[u8]) {
-    for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-        let pixel =
-            u32::from_le_bytes(s.try_into().expect("chunks are 4 bytes")).swap_bytes();
+    for (d, s) in dst
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(src.as_chunks::<4>().0)
+    {
+        let pixel = u32::from_le_bytes(*s).swap_bytes();
         d.copy_from_slice(&pixel.to_le_bytes());
     }
 }
 
+#[inline(always)]
 pub fn pack_rgb(dst: &mut [u8], src: &[u8]) {
-    for (d, s) in dst.chunks_exact_mut(3).zip(src.chunks_exact(4)) {
+    for (d, s) in dst
+        .as_chunks_mut::<3>()
+        .0
+        .iter_mut()
+        .zip(src.as_chunks::<4>().0)
+    {
         d[0] = s[1];
         d[1] = s[2];
         d[2] = s[3];
     }
 }
 
+#[inline(always)]
 pub fn pack_bgr(dst: &mut [u8], src: &[u8]) {
-    for (d, s) in dst.chunks_exact_mut(3).zip(src.chunks_exact(4)) {
+    for (d, s) in dst
+        .as_chunks_mut::<3>()
+        .0
+        .iter_mut()
+        .zip(src.as_chunks::<4>().0)
+    {
         d[0] = s[3];
         d[1] = s[2];
         d[2] = s[1];
     }
 }
 
+#[inline(always)]
 pub fn pack_rgb565(dst: &mut [u8], src: &[u8]) {
-    for (d, s) in dst.chunks_exact_mut(2).zip(src.chunks_exact(4)) {
+    for (d, s) in dst
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(src.as_chunks::<4>().0)
+    {
         d[0] = (s[1] & 0xf8) | (s[2] >> 5);
         d[1] = (s[2] << 3 & 0xe0) | (s[3] >> 3);
     }
 }
 
+#[inline(always)]
 pub fn pack_bgr565(dst: &mut [u8], src: &[u8]) {
-    for (d, s) in dst.chunks_exact_mut(2).zip(src.chunks_exact(4)) {
+    for (d, s) in dst
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(src.as_chunks::<4>().0)
+    {
         d[0] = (s[2] << 3 & 0xe0) | (s[3] >> 3);
         d[1] = (s[1] & 0xf8) | (s[2] >> 5);
     }
 }
 
+#[inline(always)]
 pub fn pack_rgba4444(dst: &mut [u8], src: &[u8]) {
-    for (d, s) in dst.chunks_exact_mut(2).zip(src.chunks_exact(4)) {
+    for (d, s) in dst
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(src.as_chunks::<4>().0)
+    {
         d[0] = (s[1] & 0xf0) | (s[2] >> 4);
         d[1] = (s[3] & 0xf0) | (s[0] >> 4);
     }
 }
 
+#[inline(always)]
 pub fn pack_bgra4444(dst: &mut [u8], src: &[u8]) {
-    for (d, s) in dst.chunks_exact_mut(2).zip(src.chunks_exact(4)) {
+    for (d, s) in dst
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(src.as_chunks::<4>().0)
+    {
         d[0] = (s[3] & 0xf0) | (s[0] >> 4);
         d[1] = (s[1] & 0xf0) | (s[2] >> 4);
     }
@@ -372,10 +425,11 @@ const fn premultiply(x: u8, m: u32) -> u8 {
     ((x as u32 * m) >> 23) as u8
 }
 
+#[inline(always)]
 pub fn premultiply_row(rgba: &mut [u8], alpha_first: bool) {
     let (ai, r) = if alpha_first { (0, 1) } else { (3, 0) };
 
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         let a = px[ai] as u32;
 
         if a != 0xff {
@@ -388,10 +442,11 @@ pub fn premultiply_row(rgba: &mut [u8], alpha_first: bool) {
     }
 }
 
+#[inline(always)]
 pub fn premultiply_row_4444(rgba4444: &mut [u8], swap: bool) {
     let (i_rg, i_ba) = if swap { (1, 0) } else { (0, 1) };
 
-    for px in rgba4444.chunks_exact_mut(2) {
+    for px in rgba4444.as_chunks_mut::<2>().0 {
         let rg = px[i_rg] as u32;
         let ba = px[i_ba] as u32;
         let a = ba & 0x0f;
@@ -411,6 +466,15 @@ pub fn premultiply_row_4444(rgba4444: &mut [u8], swap: bool) {
 const MFIX: u32 = 24;
 const MHALF: u32 = 1 << (MFIX - 1);
 const KINV_255: u32 = (1 << MFIX) / 255;
+const INVERSE_ALPHA: [u32; 256] = {
+    let mut scales = [0; 256];
+    let mut a = 1;
+    while a < 256 {
+        scales[a] = (255 << MFIX) / a as u32;
+        a += 1;
+    }
+    scales
+};
 
 fn alpha_mult(x: u8, scale: u32) -> u8 {
     ((u32::from(x).wrapping_mul(scale).wrapping_add(MHALF)) >> MFIX) as u8
@@ -418,14 +482,15 @@ fn alpha_mult(x: u8, scale: u32) -> u8 {
 
 fn alpha_scale(a: u8, inverse: bool) -> u32 {
     if inverse {
-        (255 << MFIX) / u32::from(a)
+        INVERSE_ALPHA[usize::from(a)]
     } else {
         u32::from(a) * KINV_255
     }
 }
 
+#[inline(always)]
 pub fn premultiply_argb_row(argb: &mut [u8], inverse: bool) {
-    for p in argb.chunks_exact_mut(4) {
+    for p in argb.as_chunks_mut::<4>().0 {
         let a = p[0];
 
         if a == 0xFF {
@@ -444,6 +509,7 @@ pub fn premultiply_argb_row(argb: &mut [u8], inverse: bool) {
     }
 }
 
+#[inline(always)]
 pub fn multiply_row(plane: &mut [u8], alpha: &[u8], inverse: bool) {
     for (p, &a) in plane.iter_mut().zip(alpha) {
         if a == 255 {
@@ -464,8 +530,6 @@ const GAMMA_TAB_SCALE: i32 = 1 << GAMMA_TAB_FIX;
 const GAMMA_TAB_ROUNDER: i32 = GAMMA_TAB_SCALE >> 1;
 const ALPHA_FIX: u32 = 19;
 
-#[cfg_attr(feature = "asm", allow(unsafe_code))]
-#[cfg_attr(feature = "asm", export_name = "wpd_gamma_to_linear_tab")]
 pub static GAMMA_TO_LINEAR: [u16; 257] = [
     0, 49, 85, 117, 147, 176, 204, 231, 257, 282, 307, 331, 355, 379, 402, 425, 447,
     469, 491, 513, 534, 556, 577, 598, 618, 639, 659, 679, 699, 719, 739, 759, 778,
@@ -487,8 +551,6 @@ pub static GAMMA_TO_LINEAR: [u16; 257] = [
     3953, 3966, 3979, 3992, 4005, 4018, 4031, 4044, 4056, 4069, 4082, 4095, 0,
 ];
 
-#[cfg_attr(feature = "asm", allow(unsafe_code))]
-#[cfg_attr(feature = "asm", export_name = "wpd_linear_to_gamma_tab")]
 pub static LINEAR_TO_GAMMA: [u16; GAMMA_TAB_SIZE + 1] = [
     0, 3, 8, 13, 19, 25, 31, 38, 45, 52, 60, 67, 75, 83, 91, 99, 107, 116, 124, 133,
     142, 151, 160, 169, 178, 187, 197, 206, 216, 226, 235, 245, 255,
@@ -499,15 +561,49 @@ fn gamma_to_linear(v: u8) -> u32 {
     GAMMA_TO_LINEAR[v as usize] as u32
 }
 
+// The converter sums four 12-bit linear samples (two for an odd column).
+// Cache the exact interpolated result for each possible sum.
+static GAMMA_SUM: [u16; 4 * 4095 + 1] = {
+    let mut out = [0; 4 * 4095 + 1];
+    let mut i = 0;
+    while i < out.len() {
+        let pos = i >> (GAMMA_TAB_FIX + 2);
+        let x = i as i32 & ((GAMMA_TAB_SCALE << 2) - 1);
+        let y = LINEAR_TO_GAMMA[pos + 1] as i32 * x
+            + LINEAR_TO_GAMMA[pos] as i32 * ((GAMMA_TAB_SCALE << 2) - x);
+        out[i] = ((y + GAMMA_TAB_ROUNDER) >> GAMMA_TAB_FIX) as u16;
+        i += 1;
+    }
+    out
+};
+
+// Reuse the alpha-weighted gamma value for all three components.
+static WEIGHTED_GAMMA: [[u32; 256]; 256] = {
+    let mut rows = [[0; 256]; 256];
+    let mut a = 0;
+    while a < 256 {
+        let mut c = 0;
+        while c < 256 {
+            rows[a][c] = a as u32 * GAMMA_TO_LINEAR[c] as u32;
+            c += 1;
+        }
+        a += 1;
+    }
+    rows
+};
+const CHROMA_ALPHA_RECIP: [u32; 1021] = {
+    let mut out = [0; 1021];
+    let mut i = 1;
+    while i < out.len() {
+        out[i] = (1 << ALPHA_FIX) / i as u32;
+        i += 1;
+    }
+    out
+};
+
 #[inline(always)]
 fn linear_to_gamma(base_value: u32, shift: u32) -> i32 {
-    let v = base_value << shift;
-    let pos = (v >> (GAMMA_TAB_FIX + 2)) as usize;
-    let x = (v & ((GAMMA_TAB_SCALE << 2) as u32 - 1)) as i32;
-    let tab = &LINEAR_TO_GAMMA[pos..pos + 2];
-    let y = tab[1] as i32 * x + tab[0] as i32 * ((GAMMA_TAB_SCALE << 2) - x);
-
-    (y + GAMMA_TAB_ROUNDER) >> GAMMA_TAB_FIX
+    GAMMA_SUM[(base_value << shift) as usize] as i32
 }
 
 const YUV_FIX: u32 = 16;
@@ -541,33 +637,24 @@ const fn rgb_to_v(r: i32, g: i32, b: i32) -> i32 {
     clip_uv(28800 * r - 24116 * g - 4684 * b)
 }
 
+#[inline(always)]
 pub fn argb_to_y(y: &mut [u8], argb: &[u8]) {
-    for (o, px) in y.iter_mut().zip(argb.chunks_exact(4)) {
+    for (o, px) in y.iter_mut().zip(argb.as_chunks::<4>().0) {
         *o = rgb_to_y(px[1].into(), px[2].into(), px[3].into()) as u8;
     }
 }
 
+#[inline(always)]
 pub fn argb_to_yuv444(y: &mut [u8], u: &mut [u8], v: &mut [u8], argb: &[u8]) {
     let planes = y.iter_mut().zip(u).zip(v);
 
-    for (((oy, ou), ov), px) in planes.zip(argb.chunks_exact(4)) {
+    for (((oy, ou), ov), px) in planes.zip(argb.as_chunks::<4>().0) {
         let (r, g, b) = (px[1] as i32, px[2] as i32, px[3] as i32);
 
         *oy = rgb_to_y(r, g, b) as u8;
         *ou = rgb_to_u(4 * r, 4 * g, 4 * b) as u8;
         *ov = rgb_to_v(4 * r, 4 * g, 4 * b) as u8;
     }
-}
-
-#[inline(always)]
-fn sum4(argb: &[u8], c: usize, j: usize, stride: usize) -> i32 {
-    linear_to_gamma(
-        gamma_to_linear(argb[j + c])
-            + gamma_to_linear(argb[j + c + 4])
-            + gamma_to_linear(argb[j + c + stride])
-            + gamma_to_linear(argb[j + c + stride + 4]),
-        0,
-    )
 }
 
 #[inline(always)]
@@ -591,11 +678,12 @@ fn sum_weighted(
         + argb[j + step] as u32 * gamma_to_linear(argb[j + c + step])
         + argb[j + stride] as u32 * gamma_to_linear(argb[j + c + stride])
         + argb[j + stride + step] as u32 * gamma_to_linear(argb[j + c + stride + step]);
-    let inv = (1u32 << ALPHA_FIX) / total_a;
+    let inv = CHROMA_ALPHA_RECIP[total_a as usize];
 
     linear_to_gamma(sum.wrapping_mul(inv) >> (ALPHA_FIX - 2), 0)
 }
 
+#[inline(always)]
 pub fn argb_to_uv(
     u: &mut [u8],
     v: &mut [u8],
@@ -606,28 +694,51 @@ pub fn argb_to_uv(
 ) {
     let pairs = num_pixels >> 1;
 
-    for i in 0..pairs {
-        let j = 8 * i;
-        let total_a = argb[j] as u32
-            + argb[j + 4] as u32
-            + argb[j + stride] as u32
-            + argb[j + stride + 4] as u32;
-        let (r, g, b) = if !weight_alpha || total_a == 4 * 0xff || total_a == 0 {
-            (
-                sum4(argb, 1, j, stride),
-                sum4(argb, 2, j, stride),
-                sum4(argb, 3, j, stride),
-            )
+    if num_pixels == 0 {
+        return;
+    }
+    let top = &argb[..pairs * 8];
+    let bottom = &argb[stride..stride + pairs * 8];
+    for ((up, vp), (top, bot)) in u[..pairs]
+        .iter_mut()
+        .zip(&mut v[..pairs])
+        .zip(top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0))
+    {
+        let weights = [top[0], top[4], bot[0], bot[4]].map(u32::from);
+        let total = weights.iter().sum::<u32>();
+        let [r, g, b] = if weight_alpha && total != 0 && total != 1020 {
+            let [a, b, c, d] = weights.map(|a| &WEIGHTED_GAMMA[a as usize]);
+            let inv = CHROMA_ALPHA_RECIP[total as usize];
+            [1, 2, 3].map(|i| {
+                let linear = a[top[i] as usize]
+                    + b[top[4 + i] as usize]
+                    + c[bot[i] as usize]
+                    + d[bot[4 + i] as usize];
+                linear_to_gamma((linear * inv) >> 17, 0)
+            })
         } else {
-            (
-                sum_weighted(argb, 1, j, total_a, 4, stride),
-                sum_weighted(argb, 2, j, total_a, 4, stride),
-                sum_weighted(argb, 3, j, total_a, 4, stride),
-            )
+            [1, 2, 3].map(|i| {
+                linear_to_gamma(
+                    [top[i], top[4 + i], bot[i], bot[4 + i]]
+                        .map(gamma_to_linear)
+                        .iter()
+                        .sum(),
+                    0,
+                )
+            })
         };
-
-        u[i] = rgb_to_u(r, g, b) as u8;
-        v[i] = rgb_to_v(r, g, b) as u8;
+        // The rounding bias makes the low word positive for every RGB input,
+        // so the two fixed-point chroma sums can share one multiply per channel.
+        const fn uv(u: i64, v: i64) -> i64 {
+            (v << 32) + u
+        }
+        let bias = (1 << 17) + (128 << 18);
+        let both = uv(bias, bias)
+            + i64::from(r) * uv(-9719, 28800)
+            + i64::from(g) * uv(-19081, -24116)
+            + i64::from(b) * uv(28800, -4684);
+        *up = (both >> 18) as u8;
+        *vp = (both >> 50) as u8;
     }
     if num_pixels & 1 != 0 {
         let j = 8 * pairs;
@@ -652,11 +763,12 @@ pub fn argb_to_uv(
 }
 
 pub fn extract_alpha(dst: &mut [u8], argb: &[u8]) {
-    for (d, px) in dst.iter_mut().zip(argb.chunks_exact(4)) {
+    for (d, px) in dst.iter_mut().zip(argb.as_chunks::<4>().0) {
         *d = px[0];
     }
 }
 
+#[inline(always)]
 pub fn yuv444_row<const L: usize>(dst: &mut [u8], y: &[u8], u: &[u8], v: &[u8]) {
     let src = y.iter().zip(u).zip(v);
 
@@ -665,8 +777,10 @@ pub fn yuv444_row<const L: usize>(dst: &mut [u8], y: &[u8], u: &[u8], v: &[u8]) 
     }
 }
 
+#[inline(always)]
 pub fn yuv420_row<const L: usize>(dst: &mut [u8], y: &[u8], u: &[u8], v: &[u8]) {
-    for (i, (out, &yy)) in dst.chunks_exact_mut(bpp(L)).zip(y).enumerate() {
+    let count = u.len().min(v.len()).saturating_mul(2);
+    for (i, (out, &yy)) in dst.chunks_exact_mut(bpp(L)).zip(y).take(count).enumerate() {
         yuv_to_out::<L>(yy.into(), u[i >> 1].into(), v[i >> 1].into(), out);
     }
 }
@@ -692,7 +806,8 @@ pub type YuvRowFn = fn(&mut [u8], &[u8], &[u8], &[u8]);
 pub type ArgbToYuv444Fn = fn(&mut [u8], &mut [u8], &mut [u8], &[u8]);
 pub type ArgbToUvFn = fn(&mut [u8], &mut [u8], &[u8], usize, usize, bool);
 
-fn upsample_block<const L: usize>(
+#[inline(always)]
+pub fn upsample_block<const L: usize>(
     src: &UpsampleSrc<'_>,
     dst: &mut UpsampleDst<'_>,
     blocks: usize,
@@ -744,83 +859,290 @@ pub struct YuvDsp {
     pub argb_to_uv: ArgbToUvFn,
 }
 
-fn premultiply_row_4444_plain(row: &mut [u8]) {
-    premultiply_row_4444(row, false);
+pub trait YuvOps: super::Platform {
+    const BLOCK_OVERLAP: bool = false;
+    fn argb_to_uv(
+        u: &mut [u8],
+        v: &mut [u8],
+        argb: &[u8],
+        stride: usize,
+        n: usize,
+        weight_alpha: bool,
+    ) {
+        argb_to_uv(u, v, argb, stride, n, weight_alpha);
+    }
+    fn multiply_plane(plane: &mut [u8], alpha: &[u8], inverse: bool) {
+        multiply_row(plane, alpha, inverse);
+    }
+    #[inline(always)]
+    fn pack_24<const BGR: bool>(dst: &mut [u8], src: &[u8]) {
+        if BGR {
+            pack_bgr(dst, src);
+        } else {
+            pack_rgb(dst, src);
+        }
+    }
+    fn pack_565<const SWAP: bool>(dst: &mut [u8], src: &[u8]) {
+        if SWAP {
+            pack_bgr565(dst, src);
+        } else {
+            pack_rgb565(dst, src);
+        }
+    }
+    fn pack_4444<const SWAP: bool>(dst: &mut [u8], src: &[u8]) {
+        if SWAP {
+            pack_bgra4444(dst, src);
+        } else {
+            pack_rgba4444(dst, src);
+        }
+    }
+    fn premultiply_packed(row: &mut [u8], first: bool) {
+        premultiply_row(row, first);
+    }
+    fn premultiply_4444<const SWAP: bool>(row: &mut [u8]) {
+        premultiply_row_4444(row, SWAP);
+    }
+    fn premultiply_argb(row: &mut [u8], inverse: bool) {
+        premultiply_argb_row(row, inverse);
+    }
+    fn horizontal<const N: usize>(
+        dst: &mut [i16],
+        src: &[u8],
+        _: &[i16; N],
+        scalar: ChromaHorizontalFn,
+    ) {
+        scalar(dst, src)
+    }
+    fn convolution<const N: usize, const L: usize>(
+        dst: &mut [u8],
+        y: &[u8],
+        u: &[&[i16]; N],
+        v: &[&[i16]; N],
+        odd: bool,
+        _: &[i16; N],
+        scalar: ChromaRowFn<N>,
+    ) {
+        scalar(dst, y, u, v, odd)
+    }
+
+    fn fast<const L: usize>(
+        dst: &mut [u8],
+        y: &[u8],
+        u: &[&[i16]; 4],
+        v: &[&[i16]; 4],
+        odd: bool,
+    ) {
+        Self::convolution::<4, L>(
+            dst,
+            y,
+            u,
+            v,
+            odd,
+            &FAST_CHROMA,
+            fast_chroma_row::<L>,
+        );
+    }
+    fn lanczos<const L: usize>(
+        dst: &mut [u8],
+        y: &[u8],
+        u: &[&[i16]; 10],
+        v: &[&[i16]; 10],
+        odd: bool,
+    ) {
+        Self::convolution::<10, L>(dst, y, u, v, odd, &LANCZOS5, chroma_row::<L>);
+    }
+    fn point<const L: usize, const SUB: usize>(
+        dst: &mut [u8],
+        y: &[u8],
+        u: &[u8],
+        v: &[u8],
+    ) {
+        if SUB == 2 {
+            yuv420_row::<L>(dst, y, u, v)
+        } else {
+            yuv444_row::<L>(dst, y, u, v)
+        }
+    }
+    fn upsample<const L: usize>(
+        src: &UpsampleSrc<'_>,
+        dst: &mut UpsampleDst<'_>,
+        blocks: usize,
+    );
+}
+impl YuvOps for super::Scalar {
+    fn upsample<const L: usize>(
+        src: &UpsampleSrc<'_>,
+        dst: &mut UpsampleDst<'_>,
+        blocks: usize,
+    ) {
+        upsample_block::<L>(src, dst, blocks);
+    }
+}
+#[cfg(feature = "asm")]
+impl<S: crate::simd::Backend> YuvOps for S {
+    const BLOCK_OVERLAP: bool = true;
+    fn argb_to_uv(
+        u: &mut [u8],
+        v: &mut [u8],
+        argb: &[u8],
+        stride: usize,
+        n: usize,
+        weight_alpha: bool,
+    ) {
+        crate::simd::yuv::argb_to_uv::<S>(u, v, argb, stride, n, weight_alpha);
+    }
+    fn multiply_plane(plane: &mut [u8], alpha: &[u8], inverse: bool) {
+        if inverse {
+            <S as super::Platform>::run(
+                #[inline(always)]
+                || multiply_row(plane, alpha, true),
+            );
+        } else {
+            crate::simd::yuv::multiply_plane::<S>(plane, alpha);
+        }
+    }
+    fn pack_24<const BGR: bool>(dst: &mut [u8], src: &[u8]) {
+        crate::simd::yuv::pack_24::<S, BGR>(dst, src);
+    }
+    fn pack_565<const SWAP: bool>(dst: &mut [u8], src: &[u8]) {
+        crate::simd::yuv::pack_565::<S, SWAP>(dst, src);
+    }
+    fn pack_4444<const SWAP: bool>(dst: &mut [u8], src: &[u8]) {
+        crate::simd::yuv::pack_4444::<S, SWAP>(dst, src);
+    }
+    fn premultiply_packed(row: &mut [u8], first: bool) {
+        if first {
+            crate::simd::yuv::premultiply_packed::<S, true>(row);
+        } else {
+            crate::simd::yuv::premultiply_packed::<S, false>(row);
+        }
+    }
+    fn premultiply_4444<const SWAP: bool>(row: &mut [u8]) {
+        crate::simd::yuv::premultiply_4444::<S, SWAP>(row);
+    }
+    fn premultiply_argb(row: &mut [u8], inverse: bool) {
+        crate::simd::yuv::premultiply_argb::<S>(row, inverse);
+    }
+    fn horizontal<const N: usize>(
+        dst: &mut [i16],
+        src: &[u8],
+        c: &[i16; N],
+        scalar: ChromaHorizontalFn,
+    ) {
+        crate::simd::yuv::horizontal::<S, N>(dst, src, c, scalar)
+    }
+    fn convolution<const N: usize, const L: usize>(
+        dst: &mut [u8],
+        y: &[u8],
+        u: &[&[i16]; N],
+        v: &[&[i16]; N],
+        odd: bool,
+        c: &[i16; N],
+        scalar: ChromaRowFn<N>,
+    ) {
+        crate::simd::yuv::convolution::<S, N, L>(dst, y, u, v, odd, c, scalar)
+    }
+    fn point<const L: usize, const SUB: usize>(
+        dst: &mut [u8],
+        y: &[u8],
+        u: &[u8],
+        v: &[u8],
+    ) {
+        crate::simd::yuv::point::<S, L, SUB>(dst, y, u, v)
+    }
+    fn upsample<const L: usize>(
+        src: &UpsampleSrc<'_>,
+        dst: &mut UpsampleDst<'_>,
+        blocks: usize,
+    ) {
+        crate::simd::yuv::upsample::<S, L>(src, dst, blocks);
+    }
 }
 
-fn premultiply_row_4444_swapped(row: &mut [u8]) {
-    premultiply_row_4444(row, true);
+macro_rules! kernel {
+    ($function:path, $($arg:ident),+) => {
+        |$($arg),+| B::run(#[inline(always)] || $function($($arg),+))
+    };
 }
 
 impl YuvDsp {
     pub const fn scalar() -> Self {
+        Self::table::<super::Scalar>()
+    }
+
+    const fn table<B: YuvOps>() -> Self {
         YuvDsp {
-            fast_chroma_horizontal,
+            fast_chroma_horizontal: |dst, src| {
+                B::horizontal(dst, src, &FAST_CHROMA, fast_chroma_horizontal)
+            },
             fast_chroma_row: [
-                fast_chroma_row::<LAYOUT_ARGB>,
-                fast_chroma_row::<LAYOUT_RGBA>,
-                fast_chroma_row::<LAYOUT_BGRA>,
-                fast_chroma_row::<LAYOUT_RGB>,
-                fast_chroma_row::<LAYOUT_BGR>,
+                B::fast::<LAYOUT_ARGB>,
+                B::fast::<LAYOUT_RGBA>,
+                B::fast::<LAYOUT_BGRA>,
+                B::fast::<LAYOUT_RGB>,
+                B::fast::<LAYOUT_BGR>,
             ],
-            chroma_horizontal,
+            chroma_horizontal: |dst, src| {
+                B::horizontal(dst, src, &LANCZOS5, chroma_horizontal)
+            },
             chroma_row: [
-                chroma_row::<LAYOUT_ARGB>,
-                chroma_row::<LAYOUT_RGBA>,
-                chroma_row::<LAYOUT_BGRA>,
-                chroma_row::<LAYOUT_RGB>,
-                chroma_row::<LAYOUT_BGR>,
+                B::lanczos::<LAYOUT_ARGB>,
+                B::lanczos::<LAYOUT_RGBA>,
+                B::lanczos::<LAYOUT_BGRA>,
+                B::lanczos::<LAYOUT_RGB>,
+                B::lanczos::<LAYOUT_BGR>,
             ],
             upsample_block: [
-                upsample_block::<LAYOUT_ARGB>,
-                upsample_block::<LAYOUT_RGBA>,
-                upsample_block::<LAYOUT_BGRA>,
-                upsample_block::<LAYOUT_RGB>,
-                upsample_block::<LAYOUT_BGR>,
+                B::upsample::<LAYOUT_ARGB>,
+                B::upsample::<LAYOUT_RGBA>,
+                B::upsample::<LAYOUT_BGRA>,
+                B::upsample::<LAYOUT_RGB>,
+                B::upsample::<LAYOUT_BGR>,
             ],
-            upsample_overlap: [false; LAYOUT_NB],
+            upsample_overlap: [B::BLOCK_OVERLAP; LAYOUT_NB],
             yuv444_row: [
-                yuv444_row::<LAYOUT_ARGB>,
-                yuv444_row::<LAYOUT_RGBA>,
-                yuv444_row::<LAYOUT_BGRA>,
-                yuv444_row::<LAYOUT_RGB>,
-                yuv444_row::<LAYOUT_BGR>,
+                B::point::<LAYOUT_ARGB, 1>,
+                B::point::<LAYOUT_RGBA, 1>,
+                B::point::<LAYOUT_BGRA, 1>,
+                B::point::<LAYOUT_RGB, 1>,
+                B::point::<LAYOUT_BGR, 1>,
             ],
             yuv420_row: [
-                yuv420_row::<LAYOUT_ARGB>,
-                yuv420_row::<LAYOUT_RGBA>,
-                yuv420_row::<LAYOUT_BGRA>,
-                yuv420_row::<LAYOUT_RGB>,
-                yuv420_row::<LAYOUT_BGR>,
+                B::point::<LAYOUT_ARGB, 2>,
+                B::point::<LAYOUT_RGBA, 2>,
+                B::point::<LAYOUT_BGRA, 2>,
+                B::point::<LAYOUT_RGB, 2>,
+                B::point::<LAYOUT_BGR, 2>,
             ],
-            dispatch_alpha_first,
-            dispatch_alpha_last,
-            pack_rgba,
-            pack_bgra,
-            pack_rgb,
-            pack_bgr,
-            pack_rgb565,
-            pack_rgba4444,
-            pack_bgr565,
-            pack_bgra4444,
-            premultiply_row,
-            premultiply_row_4444: premultiply_row_4444_plain,
-            premultiply_row_4444_swap: premultiply_row_4444_swapped,
-            multiply_row,
-            premultiply_argb_row,
-            argb_to_y,
-            argb_to_yuv444,
-            argb_to_uv,
+            dispatch_alpha_first: kernel!(dispatch_alpha_first, dst, src),
+            dispatch_alpha_last: kernel!(dispatch_alpha_last, dst, src),
+            pack_rgba: kernel!(pack_rgba, dst, src),
+            pack_bgra: kernel!(pack_bgra, dst, src),
+            pack_rgb: B::pack_24::<false>,
+            pack_bgr: B::pack_24::<true>,
+            pack_rgb565: B::pack_565::<false>,
+            pack_rgba4444: B::pack_4444::<false>,
+            pack_bgr565: B::pack_565::<true>,
+            pack_bgra4444: B::pack_4444::<true>,
+            premultiply_row: B::premultiply_packed,
+            premultiply_row_4444: B::premultiply_4444::<false>,
+            premultiply_row_4444_swap: B::premultiply_4444::<true>,
+            multiply_row: B::multiply_plane,
+            premultiply_argb_row: B::premultiply_argb,
+            argb_to_y: kernel!(argb_to_y, y, argb),
+            argb_to_yuv444: kernel!(argb_to_yuv444, y, u, v, argb),
+            argb_to_uv: B::argb_to_uv,
         }
     }
 
     pub fn new() -> Self {
-        #[allow(unused_mut)]
-        let mut table = Self::scalar();
-
         #[cfg(feature = "asm")]
-        crate::asm::yuv::init(&mut table, crate::cpu::flags());
-        table
+        if let Some(table) =
+            crate::with_simd_backend!(crate::cpu::flags(), |S| Self::table::<S>())
+        {
+            return table;
+        }
+        Self::scalar()
     }
 
     pub fn packer(&self, format: Format) -> Option<RowFn> {
@@ -941,7 +1263,7 @@ pub fn upsample_row<const L: usize>(
         2 * done + 1,
     );
 
-    if len % 2 == 0 {
+    if len.is_multiple_of(2) {
         let tail = bpp * (len - 1);
 
         upsample_edge::<L>(
@@ -960,6 +1282,36 @@ pub fn upsample_row<const L: usize>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn point_rows_stop_at_the_shortest_chroma_plane() {
+        crate::cpu::init();
+        let dsp = YuvDsp::new();
+        let samples = [128; 40];
+        for (row, sub) in [
+            (dsp.yuv444_row[LAYOUT_RGBA], 1),
+            (dsp.yuv420_row[LAYOUT_RGBA], 2),
+        ] {
+            for short in [0, 7, 8, 15, 16, 17] {
+                for (u, v) in [
+                    (&samples[..short], &samples[..]),
+                    (&samples[..], &samples[..short]),
+                ] {
+                    let mut out = [0x55; 160];
+                    let mut expect = out;
+                    let count = short * sub;
+                    yuv444_row::<LAYOUT_RGBA>(
+                        &mut expect[..4 * count],
+                        &samples,
+                        &samples,
+                        &samples,
+                    );
+                    row(&mut out, &samples, u, v);
+                    assert_eq!(out, expect);
+                }
+            }
+        }
+    }
 
     #[test]
     fn lanczos_phases_match_the_normalized_sinc_kernel() {
@@ -991,7 +1343,7 @@ mod tests {
         chroma_row::<LAYOUT_ARGB>(&mut plain, &y, &u, &u, false);
         chroma_row::<LAYOUT_ARGB>(&mut sharp, &y, &u, &v, false);
         assert_ne!(plain, sharp, "a quarter-byte of chroma must survive");
-        for px in plain.chunks_exact(4) {
+        for px in plain.as_chunks::<4>().0 {
             assert_eq!(px[0], 255);
             assert_eq!(px[1], px[2]);
             assert_eq!(px[2], px[3]);
@@ -1138,7 +1490,7 @@ mod tests {
 
         let first = &dst[0..4];
 
-        for px in dst[..28].chunks_exact(4) {
+        for px in dst[..28].as_chunks::<4>().0 {
             assert_eq!(px, first);
         }
     }

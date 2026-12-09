@@ -1,9 +1,9 @@
 use super::bitreader::{BitReader, Fast, FAST_MARGIN, TAIL_MARGIN};
 use super::huffman::{Tree, PACKED_BITS};
 use super::{
-    HTreeGroup, Picture, Resume, HUFFMAN_CODES_PER_META_CODE, HUFF_IDX_ALPHA,
-    HUFF_IDX_BLUE, HUFF_IDX_DIST, HUFF_IDX_GREEN, HUFF_IDX_RED, NUM_LENGTH_CODES,
-    NUM_LITERAL_CODES, NUM_SHORT_DISTANCES,
+    HTreeGroup, Resume, HUFFMAN_CODES_PER_META_CODE, HUFF_IDX_ALPHA, HUFF_IDX_BLUE,
+    HUFF_IDX_DIST, HUFF_IDX_GREEN, HUFF_IDX_RED, NUM_LENGTH_CODES, NUM_LITERAL_CODES,
+    NUM_SHORT_DISTANCES,
 };
 use crate::error::{Error, Result, Status};
 
@@ -67,12 +67,12 @@ impl<'a> GroupMap<'a> {
 pub struct Args<'a, 'e> {
     pub gb: &'a mut BitReader,
     pub buf: &'a [u8],
-    pub pic: &'a mut Picture,
+    pub width: usize,
+    pub height: usize,
     pub groups: &'a [HTreeGroup],
     pub arena: &'a [u32],
     pub cache: &'a mut [u32],
     pub cache_bits: u32,
-    pub reduced_width: Option<i32>,
     pub entropy: Option<Entropy<'e>>,
     pub st: &'a mut Resume,
     pub resumable: bool,
@@ -368,49 +368,147 @@ fn resolve<'a>(
     ]
 }
 
-pub fn decode_pixels(args: Args<'_, '_>) -> Result<Status> {
-    // Most images have no fused tables, and their bulk loop does not look
-    // for one at every pixel.
-    let fused = args.groups.iter().any(|hg| hg.fused.is_some());
+// LZ77 offsets index the coded raster, including when a palette reduces its
+// width. An external row may have both spare pixels and caller-owned padding.
+pub(super) trait Pixels {
+    fn store(&mut self, pos: usize, px: u32);
+    fn copy_match(&mut self, pos: usize, distance: usize, length: usize);
+    fn cache_fill(&self, cache: &mut [u32], bits: u32, from: usize, to: usize)
+        -> usize;
+}
 
-    match (args.resumable, fused) {
-        (true, true) => run::<true, true>(args),
-        (true, false) => run::<true, false>(args),
-        (false, true) => run::<false, true>(args),
-        (false, false) => run::<false, false>(args),
+impl Pixels for [u32] {
+    #[inline(always)]
+    fn store(&mut self, pos: usize, px: u32) {
+        self[pos] = px;
+    }
+
+    #[inline(always)]
+    fn copy_match(&mut self, pos: usize, distance: usize, length: usize) {
+        copy_block(self, pos, distance, length);
+    }
+
+    #[inline(always)]
+    fn cache_fill(
+        &self,
+        cache: &mut [u32],
+        bits: u32,
+        from: usize,
+        to: usize,
+    ) -> usize {
+        cache_fill(cache, bits, self, from, to)
     }
 }
 
-fn run<const RESUMABLE: bool, const FUSED: bool>(args: Args<'_, '_>) -> Result<Status> {
+pub(super) struct StridedPixels<'a> {
+    pub data: &'a mut [u8],
+    pub width: usize,
+    pub stride: usize,
+}
+
+impl StridedPixels<'_> {
+    fn offset(&self, pos: usize) -> usize {
+        (pos / self.width) * self.stride + (pos % self.width) * 4
+    }
+}
+
+impl Pixels for StridedPixels<'_> {
+    fn store(&mut self, pos: usize, px: u32) {
+        let at = self.offset(pos);
+        self.data[at..at + 4].copy_from_slice(&px.to_ne_bytes());
+    }
+
+    fn copy_match(&mut self, mut pos: usize, distance: usize, mut length: usize) {
+        while length != 0 {
+            let src = pos - distance;
+            let n = length
+                .min(distance)
+                .min(self.width - src % self.width)
+                .min(self.width - pos % self.width);
+            let from = self.offset(src);
+            let to = self.offset(pos);
+            self.data.copy_within(from..from + 4 * n, to);
+            pos += n;
+            length -= n;
+        }
+    }
+
+    fn cache_fill(
+        &self,
+        cache: &mut [u32],
+        bits: u32,
+        mut from: usize,
+        to: usize,
+    ) -> usize {
+        while from < to {
+            let n = (to - from).min(self.width - from % self.width);
+            let at = self.offset(from);
+            for &px in self.data[at..at + 4 * n].as_chunks::<4>().0 {
+                let argb = u32::from_be_bytes(px);
+                cache[cache_slot(argb, bits)] = argb;
+            }
+            from += n;
+        }
+        to
+    }
+}
+
+pub(super) fn decode_pixels(
+    pixels: &mut (impl Pixels + ?Sized),
+    args: Args<'_, '_>,
+) -> Result<Status> {
+    crate::cpu::decoder_kernel(
+        #[inline(always)]
+        || {
+            // Most images have no fused tables, and their bulk loop does not look
+            // for one at every pixel.
+            let fused = args.groups.iter().any(|hg| hg.fused.is_some());
+
+            match (args.resumable, fused) {
+                (true, true) => run::<true, true>(pixels, args),
+                (true, false) => run::<true, false>(pixels, args),
+                (false, true) => run::<false, true>(pixels, args),
+                (false, false) => run::<false, false>(pixels, args),
+            }
+        },
+    )
+}
+
+#[inline(always)]
+fn run<const RESUMABLE: bool, const FUSED: bool>(
+    pixels: &mut (impl Pixels + ?Sized),
+    args: Args<'_, '_>,
+) -> Result<Status> {
+    // Specializing the bulk loop for cacheless images improves x86 codegen,
+    // but slows down the AArch64 literal loop even when no cache is used.
+    if !cfg!(target_arch = "aarch64") && args.cache_bits == 0 {
+        run_pixels::<RESUMABLE, FUSED, false>(pixels, args)
+    } else {
+        run_pixels::<RESUMABLE, FUSED, true>(pixels, args)
+    }
+}
+
+#[inline(always)]
+fn run_pixels<const RESUMABLE: bool, const FUSED: bool, const CACHE: bool>(
+    pixels: &mut (impl Pixels + ?Sized),
+    args: Args<'_, '_>,
+) -> Result<Status> {
     let Args {
         gb,
         buf,
-        pic,
+        width,
+        height,
         groups,
         arena,
         cache,
         cache_bits,
-        reduced_width,
         entropy,
         st,
         ..
     } = args;
 
-    let mut width = pic.width.max(0) as usize;
-
-    if let Some(reduced) = reduced_width {
-        let reduced = reduced.max(0) as usize;
-
-        if reduced < width {
-            width = reduced;
-            pic.stride = width;
-        }
-    }
-
-    let total = width
-        .checked_mul(pic.height.max(0) as usize)
-        .ok_or(Error::TooLarge)?;
-    let pixels = &mut pic.data[..total];
+    let cache_bits = if CACHE { cache_bits } else { 0 };
+    let total = width.checked_mul(height).ok_or(Error::TooLarge)?;
     let multi_group = groups.len() > 1;
     let map = GroupMap::new(entropy, groups);
     let huff_mask = map.mask;
@@ -441,17 +539,21 @@ fn run<const RESUMABLE: bool, const FUSED: bool>(args: Args<'_, '_>) -> Result<S
         // before the next lookup: the pixel is still in a register, and a
         // lookup does not wait on the stores of a batch just before it.
         if cache_bits != 0 {
-            cached = cache_fill(cache, cache_bits, pixels, cached, pos);
+            cached = pixels.cache_fill(cache, cache_bits, cached, pos);
         }
         while pos < total && f.pos() <= limit {
             if x & huff_mask == 0 {
                 hgi = map.at(x, y);
                 hg = &groups[hgi];
             }
-            if let Some(at) = hg.fused.filter(|_| FUSED) {
+            let v = if let Some(at) = hg.fused.filter(|_| FUSED) {
                 let fused = arena[at as usize + (f.peek() as usize & PACKED_MASK)];
 
-                if fused != 0 {
+                if fused & super::huffman::GREEN_ONLY != 0 {
+                    f.refill(buf);
+                    f.consume(fused & 15);
+                    fused >> 8
+                } else if fused != 0 {
                     f.refill(buf);
                     f.consume_entry(fused);
 
@@ -462,7 +564,7 @@ fn run<const RESUMABLE: bool, const FUSED: bool>(args: Args<'_, '_>) -> Result<S
                         (fused >> 24) as u8,
                     ]);
 
-                    pixels[pos] = px;
+                    pixels.store(pos, px);
                     if cache_bits != 0 {
                         let argb = cache_value(px);
 
@@ -475,9 +577,12 @@ fn run<const RESUMABLE: bool, const FUSED: bool>(args: Args<'_, '_>) -> Result<S
                         y += 1;
                     }
                     continue;
+                } else {
+                    hg.trees[HUFF_IDX_GREEN].read_fast::<true>(arena, &mut f, buf)
                 }
-            }
-            let v = hg.trees[HUFF_IDX_GREEN].read_fast::<true>(arena, &mut f, buf);
+            } else {
+                hg.trees[HUFF_IDX_GREEN].read_fast::<true>(arena, &mut f, buf)
+            };
 
             if v < NUM_LITERAL_CODES {
                 let mut px;
@@ -512,7 +617,7 @@ fn run<const RESUMABLE: bool, const FUSED: bool>(args: Args<'_, '_>) -> Result<S
                     }
                 }
                 px[2] = v as u8;
-                pixels[pos] = u32::from_ne_bytes(px);
+                pixels.store(pos, u32::from_ne_bytes(px));
                 if cache_bits != 0 {
                     let argb = u32::from_be_bytes(px);
 
@@ -540,17 +645,16 @@ fn run<const RESUMABLE: bool, const FUSED: bool>(args: Args<'_, '_>) -> Result<S
                 let (distance, length) =
                     backward_reference(coded, length, width, pos, total)?;
 
-                copy_block(pixels, pos, distance, length);
+                pixels.copy_match(pos, distance, length);
                 if cache_bits != 0 {
                     // A copy longer than its distance repeats its last
                     // `distance` pixels, which leave the cache as the whole
                     // copy would.
                     let end = pos + length;
 
-                    cache_fill(
+                    pixels.cache_fill(
                         cache,
                         cache_bits,
-                        pixels,
                         end - length.min(distance),
                         end,
                     );
@@ -578,7 +682,7 @@ fn run<const RESUMABLE: bool, const FUSED: bool>(args: Args<'_, '_>) -> Result<S
                 }
                 let argb = cache[slot];
 
-                pixels[pos] = u32::from_ne_bytes(argb.to_be_bytes());
+                pixels.store(pos, u32::from_ne_bytes(argb.to_be_bytes()));
                 cache[cache_slot(argb, cache_bits)] = argb;
                 pos += 1;
                 x += 1;
@@ -653,14 +757,14 @@ fn run<const RESUMABLE: bool, const FUSED: bool>(args: Args<'_, '_>) -> Result<S
                 }
                 px = [a as u8, r as u8, v as u8, b as u8];
             }
-            pixels[pos] = u32::from_ne_bytes(px);
+            pixels.store(pos, u32::from_ne_bytes(px));
             pos += 1;
             x += 1;
             if x == width as i32 {
                 x = 0;
                 y += 1;
                 if cache_bits != 0 {
-                    cached = cache_fill(cache, cache_bits, pixels, cached, pos);
+                    cached = pixels.cache_fill(cache, cache_bits, cached, pos);
                 }
             }
         } else if v < NUM_LITERAL_CODES + NUM_LENGTH_CODES {
@@ -685,7 +789,7 @@ fn run<const RESUMABLE: bool, const FUSED: bool>(args: Args<'_, '_>) -> Result<S
             let (distance, length) =
                 backward_reference(coded, length, width, pos, total)?;
 
-            copy_block(pixels, pos, distance, length);
+            pixels.copy_match(pos, distance, length);
             pos += length;
             x += length as i32;
             while x >= width as i32 {
@@ -698,7 +802,7 @@ fn run<const RESUMABLE: bool, const FUSED: bool>(args: Args<'_, '_>) -> Result<S
                 trees = resolve(hg, arena);
             }
             if cache_bits != 0 {
-                cached = cache_fill(cache, cache_bits, pixels, cached, pos);
+                cached = pixels.cache_fill(cache, cache_bits, cached, pos);
             }
         } else {
             let slot = (v - (NUM_LITERAL_CODES + NUM_LENGTH_CODES)) as usize;
@@ -714,8 +818,8 @@ fn run<const RESUMABLE: bool, const FUSED: bool>(args: Args<'_, '_>) -> Result<S
                 crate::log::error("color cache index out-of-bounds");
                 return Err(Error::InvalidData);
             }
-            cached = cache_fill(cache, cache_bits, pixels, cached, pos);
-            pixels[pos] = u32::from_ne_bytes(cache[slot].to_be_bytes());
+            cached = pixels.cache_fill(cache, cache_bits, cached, pos);
+            pixels.store(pos, u32::from_ne_bytes(cache[slot].to_be_bytes()));
             pos += 1;
             x += 1;
             if x == width as i32 {

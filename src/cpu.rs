@@ -67,6 +67,11 @@ impl CpuFlags {
 
         #[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
         {
+            // Rust's 32-bit Arm targets with native 64-bit atomics have
+            // ARMv6K or later instructions; ARMv5TE targets do not.
+            if cfg!(all(target_arch = "arm", target_has_atomic = "64")) {
+                f = f.union(Self::ARMV6);
+            }
             if cfg!(target_arch = "aarch64") || cfg!(target_feature = "neon") {
                 f = f.union(Self::NEON);
             }
@@ -75,9 +80,6 @@ impl CpuFlags {
             }
             if cfg!(target_feature = "i8mm") {
                 f = f.union(Self::I8MM);
-            }
-            if cfg!(wpd_asm_armv6) {
-                f = f.union(Self::ARMV6);
             }
         }
 
@@ -153,7 +155,7 @@ mod auxv {
         let raw = std::fs::read("/proc/self/auxv").ok()?;
         let mut hwcap = 0;
         let mut hwcap2 = 0;
-        for entry in raw.chunks_exact(8) {
+        for entry in raw.as_chunks::<8>().0 {
             let key = u32::from_ne_bytes(entry[0..4].try_into().ok()?);
             let val = u32::from_ne_bytes(entry[4..8].try_into().ok()?);
             match key {
@@ -188,7 +190,8 @@ static DETECTED: AtomicU32 = AtomicU32::new(0);
 static MASK: AtomicU32 = AtomicU32::new(u32::MAX);
 
 pub fn init() {
-    DETECTED.store(CpuFlags::detect().bits(), Ordering::Release);
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| DETECTED.store(CpuFlags::detect().bits(), Ordering::Release));
 }
 
 pub fn set_mask(mask: u32) {
@@ -210,6 +213,21 @@ pub fn flags() -> CpuFlags {
     } else {
         flags
     }
+}
+
+/// Compile the row workers with the same ISA as their selected DSP kernels.
+/// The range and prefix decoders use variable shifts on nearly every symbol.
+/// The crate's AVX2 level also guarantees BMI2 and LZCNT on x86-64.
+#[inline(always)]
+pub(crate) fn decoder_kernel<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    if flags().contains(CpuFlags::AVX2) {
+        use fearless_simd::Simd;
+        if let Some(level) = fearless_simd::Level::new().as_avx2() {
+            return level.vectorize(f);
+        }
+    }
+    f()
 }
 
 #[cfg(test)]

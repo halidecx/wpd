@@ -26,7 +26,7 @@ pub fn predictor_rows(
     let mut y = y0;
 
     if y0 == 0 {
-        (dsp.pred_add[0])(plane, row, 0, 1);
+        crate::dsp::vp8l::pred_add_0(&mut plane[row..=row]);
         if width > 1 {
             (dsp.pred_add[1])(plane, row + 1, 0, width - 1);
         }
@@ -47,12 +47,12 @@ pub fn predictor_rows(
         let pair = y + 1 < y1 && (y + 1) >> tile_bits == y >> tile_bits;
         let below = row + stride;
 
-        (dsp.pred_add[2])(plane, row, up, 1);
+        plane[row] = crate::dsp::vp8l::add_pixels(plane[row], plane[up]);
         if up + width != row {
             plane[up + width] = plane[row];
         }
         if pair {
-            (dsp.pred_add[2])(plane, below, row, 1);
+            plane[below] = crate::dsp::vp8l::add_pixels(plane[below], plane[row]);
             if row + width != below {
                 plane[row + width] = plane[below];
             }
@@ -130,22 +130,25 @@ pub fn color_rows(
     y1: i32,
 ) {
     let tile_size = 1usize << tile_bits;
-    let tile_mask = tile_size - 1;
     let mut row = base;
 
     for y in y0..y1 {
         let mult_row = (y >> tile_bits) as usize * mult_stride;
-        let mut x = 0usize;
-
-        while x < width {
-            let cp = mult[mult_row + (x >> tile_bits)];
-            let mut x_end = (x & !tile_mask) + tile_size;
-
-            if x_end > width {
-                x_end = width;
+        let tiles = &mult[mult_row..][..width.div_ceil(tile_size)];
+        let mut first = 0;
+        while first < tiles.len() {
+            let cp = tiles[first];
+            let mut end = first + 1;
+            while end < tiles.len() && tiles[end] == cp {
+                end += 1;
             }
-            (dsp.color_row)(&mut plane[row + x..row + x_end], cp);
-            x = x_end;
+            let [_, rb, gb, gr] = cp.to_ne_bytes();
+            if rb | gb | gr != 0 {
+                let x = first * tile_size;
+                let x_end = (end * tile_size).min(width);
+                (dsp.color_row)(&mut plane[row + x..row + x_end], cp);
+            }
+            first = end;
         }
         row += stride;
     }
@@ -159,6 +162,10 @@ pub fn subtract_green_rows(
     width: usize,
     rows: i32,
 ) {
+    if width == stride && rows > 0 {
+        (dsp.add_green)(&mut plane[base..][..width * rows as usize]);
+        return;
+    }
     let mut row = base;
 
     for _ in 0..rows {
@@ -270,8 +277,19 @@ fn expand_palette_rows<const PPB: usize>(
 
             let out = &mut row[off + start * PPB..][..n * PPB];
 
-            for (group, &i) in out.chunks_exact_mut(PPB).zip(&idx[..n]) {
-                group.copy_from_slice(&expand[usize::from(i)]);
+            let groups = out.as_chunks_mut::<PPB>().0;
+            let (blocks, tail) = groups.as_chunks_mut::<8>();
+            let (indices, rest) = idx[..n].as_chunks::<8>();
+            for (block, indices) in blocks.iter_mut().zip(indices) {
+                // Flat palette regions repeat the same packed group.
+                if *indices == [indices[0]; 8] {
+                    block.fill(expand[usize::from(indices[0])]);
+                } else {
+                    *block = indices.map(|i| expand[usize::from(i)]);
+                }
+            }
+            for (group, &i) in tail.iter_mut().zip(rest) {
+                *group = expand[usize::from(i)];
             }
             b = start;
         }
@@ -395,7 +413,7 @@ fn expand_alpha_rows<const PPB: usize, T: Indexed>(
         let row = &src[y * src_stride..];
         let out = &mut data[y * stride..][..width];
 
-        for (group, &px) in out.chunks_exact_mut(PPB).zip(row) {
+        for (group, &px) in out.as_chunks_mut::<PPB>().0.iter_mut().zip(row) {
             group.copy_from_slice(&expand[px.palette_index()]);
         }
         if tail != 0 {

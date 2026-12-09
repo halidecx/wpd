@@ -428,7 +428,9 @@ pub fn build(
 }
 
 /// Bits that index the tables built by `build_packed` and `build_fused`.
-pub const PACKED_BITS: u32 = 8;
+pub const PACKED_BITS: u32 = 9;
+/// The prefix covers the green symbol but needs another lookup for the rest.
+pub const GREEN_ONLY: u32 = 1 << 7;
 
 /// Appends a table that decodes the red, blue and alpha codes of a literal in
 /// one lookup, for the next `PACKED_BITS` of the stream. An entry holds, from
@@ -472,8 +474,9 @@ pub fn build_packed(arena: &mut Vec<u32>, codes: [Reader; 3]) -> Result<u32> {
 /// Appends a table that decodes a whole literal in one lookup, for the next
 /// `PACKED_BITS` of the stream, from the green code and the table
 /// `build_packed` made at `packed`. An entry is the pixel with the bits its
-/// codes take in place of alpha, which has to have a single symbol, or zero
-/// where green is not a literal or the codes take more than `PACKED_BITS`.
+/// codes take in place of alpha, which has to have a single symbol. If only
+/// green fits, the entry carries its bit length and symbol with `GREEN_ONLY`;
+/// zero means that even green needs a separate lookup.
 ///
 /// A literal the table cannot decode costs a mispredicted branch on top of
 /// the lookups it takes anyway, so the table is kept only if it decodes
@@ -496,27 +499,45 @@ pub fn build_fused(
     let root = &tables[green.start as usize..][..=green.mask as usize];
     let packed = &tables[packed as usize..][..size];
 
+    let mut complete = 0;
     for (i, slot) in fused.iter_mut().enumerate() {
         let entry = root[i & (root.len() - 1)];
         let bits = entry & 0xFF;
         let g = entry >> 8;
 
-        if bits > PACKED_BITS || g >= 256 {
+        if bits > PACKED_BITS {
             continue;
         }
 
+        *slot = GREEN_ONLY | bits | (g << 8);
+        if g >= 256 {
+            continue;
+        }
         let rba = packed[i >> bits];
         let used = bits + (rba & 0xFF);
 
         if rba != 0 && used <= PACKED_BITS {
+            complete += 1;
             *slot = used | (rba & 0xFF00) | g << 16 | (rba & 0xFF00_0000);
         }
     }
-    if fused.iter().filter(|&&e| e != 0).count() < size * 3 / 4 {
+    if complete < size * 3 / 4 {
         arena.truncate(start);
         return Ok(None);
     }
     Ok(Some(start as u32))
+}
+
+/// The simple prefix form carries one or two literal symbol numbers.
+pub(super) fn simple_symbols(br: &mut BitReader, buf: &[u8]) -> [u8; 2] {
+    let pair = br.bit(buf) != 0;
+    let first = if br.bit(buf) != 0 {
+        br.bits(buf, 8)
+    } else {
+        br.bit(buf)
+    } as u8;
+    let second = if pair { br.bits(buf, 8) as u8 } else { first };
+    [first, second]
 }
 
 pub fn read_simple_code(
@@ -525,27 +546,49 @@ pub fn read_simple_code(
     plan: &mut Plan,
     lengths: &mut [u8],
 ) {
-    let nb_symbols = br.bit(buf) + 1;
-    let mark = |symbol: u32, plan: &mut Plan, lengths: &mut [u8]| {
-        let symbol = symbol as usize;
-
-        if symbol < lengths.len() && lengths[symbol] == 0 {
-            lengths[symbol] = 1;
-            plan.count[1] += 1;
+    for symbol in simple_symbols(br, buf) {
+        if let Some(length) = lengths.get_mut(usize::from(symbol)) {
+            if *length == 0 {
+                *length = 1;
+                plan.count[1] += 1;
+            }
         }
-    };
-
-    let first = if br.bit(buf) != 0 {
-        br.bits(buf, 8)
-    } else {
-        br.bit(buf)
-    };
-    mark(first, plan, lengths);
-
-    if nb_symbols == 2 {
-        let second = br.bits(buf, 8);
-        mark(second, plan, lengths);
     }
+}
+
+/// A singleton consumes no bits. Two distinct symbols use canonical order,
+/// including when the larger symbol was transmitted first.
+pub(super) fn install_simple(
+    arena: &mut Vec<u32>,
+    tree: Option<&mut Reader>,
+    mut symbols: [u8; 2],
+    alphabet: usize,
+) -> Result<()> {
+    symbols.sort_unstable();
+    let [a, b] = symbols.map(u32::from);
+    if a as usize >= alphabet {
+        return Err(Error::InvalidData);
+    }
+    let pair = a != b && (b as usize) < alphabet;
+    let len = 1 + usize::from(pair);
+    let Some(tree) = tree else {
+        return Ok(());
+    };
+    let start = arena.len();
+    if start > u32::MAX as usize - len {
+        return Err(Error::NoMemory);
+    }
+    arena.try_reserve(len).map_err(|_| Error::NoMemory)?;
+    arena.push(entry(u32::from(pair), a));
+    if pair {
+        arena.push(entry(1, b));
+    }
+    *tree = Reader {
+        start: start as u32,
+        len: len as u32,
+        mask: u32::from(pair),
+    };
+    Ok(())
 }
 
 pub fn read_normal_code(
@@ -660,6 +703,34 @@ mod tests {
         build(&mut arena, &mut plan, lengths, &mut sorted)
             .ok()
             .map(|r| (arena, r))
+    }
+
+    #[test]
+    fn simple_tables_match_the_general_builder() {
+        let alphabet = 40;
+        for symbols in [[3, 3], [31, 4], [0, 39], [255, 1], [7, 40], [40, 255]] {
+            let mut lengths = [0; 40];
+            for symbol in symbols {
+                if let Some(length) = lengths.get_mut(usize::from(symbol)) {
+                    *length = 1;
+                }
+            }
+            let want = build_from(&lengths);
+            let mut arena = vec![0x1234];
+            let mut reader = Reader::default();
+            assert_eq!(
+                install_simple(&mut arena, None, symbols, alphabet).is_ok(),
+                want.is_some()
+            );
+            assert_eq!(arena, [0x1234]);
+            let result =
+                install_simple(&mut arena, Some(&mut reader), symbols, alphabet);
+            assert_eq!(result.is_ok(), want.is_some());
+            if let Some((table, expected)) = want {
+                assert_eq!(reader.mask, expected.mask);
+                assert_eq!(reader.tree(&arena).full, expected.tree(&table).full);
+            }
+        }
     }
 
     #[test]
@@ -906,7 +977,7 @@ mod tests {
                 fused += 1;
                 u32::from_le_bytes([used as u8, r as u8, g as u8, b as u8])
             } else {
-                0
+                GREEN_ONLY | green_bits | (g << 8)
             };
 
             assert_eq!(a, 2);

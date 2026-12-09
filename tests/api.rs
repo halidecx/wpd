@@ -499,3 +499,228 @@ fn settings_changed_mid_animation_reach_the_next_frame() {
         }
     }
 }
+
+#[test]
+#[cfg(not(miri))]
+fn caller_buffer_matches_borrowed_pixels_and_frame_timing() {
+    for name in ["odd_a_lossy", "palette2bpp_rgb", "mixed_codecs", "lossy"] {
+        let data = fs::read(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("wpd-test-data")
+                .join(format!("{name}.webp")),
+        )
+        .unwrap();
+        for (format, options) in [
+            (Format::Bgra, Options::default()),
+            (
+                Format::Rgba,
+                Options {
+                    crop: Some((0, 0, 1, 1)),
+                    scale: Some((37, 45)),
+                    ..Options::default()
+                },
+            ),
+            (
+                Format::Rgba,
+                Options {
+                    crop: Some((1, 1, 15, 17)),
+                    flip: true,
+                    ..Options::default()
+                },
+            ),
+            (
+                Format::Bgra,
+                Options {
+                    crop: Some((1, 1, 15, 17)),
+                    scale: Some((9, 0)),
+                    flip: true,
+                    ..Options::default()
+                },
+            ),
+        ] {
+            let mut borrowed = Decoder::new();
+            let mut direct = Decoder::new();
+            for d in [&mut borrowed, &mut direct] {
+                d.set_format(format).unwrap();
+                d.set_options(options).unwrap();
+                d.open_borrowed(&data).unwrap();
+            }
+            while let Some(expected) = borrowed.next_frame().unwrap() {
+                let row = expected.width() as usize * 4;
+                let stride = row + 3;
+                let len = (expected.height() as usize - 1) * stride + row;
+                let mut dst = vec![0xac; len + 2];
+                assert!(matches!(
+                    direct.next_frame_into(&mut dst[1..len], stride),
+                    Err(wpd::api::Error::BufferTooSmall)
+                ));
+                assert!(dst.iter().all(|&b| b == 0xac));
+                let actual = direct
+                    .next_frame_into(&mut dst[1..=len], stride)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    (actual.width(), actual.height(), actual.format()),
+                    (expected.width(), expected.height(), format)
+                );
+                assert_eq!(
+                    (actual.timestamp(), actual.duration()),
+                    (expected.timestamp(), expected.duration())
+                );
+                for (got, want) in actual.rows_of(0).zip(expected.rows_of(0)) {
+                    assert_eq!(got, want, "{name} {format:?}");
+                }
+                assert_eq!((dst[0], dst[len + 1]), (0xac, 0xac));
+                assert!(dst[1..=len]
+                    .chunks(stride)
+                    .all(|r| r[row..].iter().all(|&b| b == 0xac)));
+            }
+            assert!(direct.next_frame_into(&mut [], 0).unwrap().is_none());
+        }
+    }
+}
+
+#[test]
+fn native_lossless_caller_rows_match_the_corpus() {
+    for path in corpus() {
+        let data = fs::read(&path).unwrap();
+        if wpd::api::info(&data).unwrap().coding != wpd::api::Coding::Lossless {
+            continue;
+        }
+        for (format, padding, offset) in [(Format::Rgba, 0, 0), (Format::Bgra, 3, 1)] {
+            let mut decoder = Decoder::new();
+            decoder.set_format(format).unwrap();
+            decoder.open_borrowed(&data).unwrap();
+            let frame = decoder.next_frame().unwrap().unwrap();
+            let row_bytes = frame.width() as usize * 4;
+            let height = frame.height() as usize;
+            let expected: Vec<u8> = frame.rows_of(0).flatten().copied().collect();
+            decoder.rewind().unwrap();
+            let stride = row_bytes + padding;
+            let end = offset + (height - 1) * stride + row_bytes;
+            let mut dst = vec![0xa5; end + 1];
+            let output = decoder
+                .next_frame_into(&mut dst[offset..end], stride)
+                .unwrap()
+                .unwrap();
+            assert!(
+                output.rows_of(0).eq(expected.chunks_exact(row_bytes)),
+                "{}",
+                path.display()
+            );
+            assert!(dst[..offset].iter().chain(&dst[end..]).all(|&b| b == 0xa5));
+            assert!(dst[offset..end]
+                .chunks(stride)
+                .all(|r| r[row_bytes..].iter().all(|&b| b == 0xa5)));
+            let (partial, rows) = decoder.partial_frame().unwrap().unwrap();
+            assert_eq!(rows as usize, height);
+            assert!(partial.rows_of(0).eq(expected.chunks_exact(row_bytes)));
+        }
+    }
+}
+
+#[test]
+fn vp8l_transparency_survives_an_unset_vp8x_alpha_flag() {
+    // Four RGBA (210, 100, 40, 80) pixels. The expected values come from
+    // WebPDecode with MODE_RGBA, including its rounding when scaling to 1x1.
+    let data = b"RIFF\x30\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0\x01\0\0\x01\0\0VP8L\x11\0\0\0\x2f\x01\x40\x00\x10\x07\x50\xb2\x4a\x17\xa5\x50\x81\x88\xe8\x7f\0\0";
+    for (scale, rgba) in [
+        (None, [210, 100, 40, 80]),
+        (Some((1, 1)), [210, 99, 41, 80]),
+    ] {
+        for format in [Format::Rgba, Format::Bgra] {
+            let mut expected = rgba;
+            if format == Format::Bgra {
+                expected.swap(0, 2);
+            }
+            let mut decoder = Decoder::new();
+            decoder.set_format(format).unwrap();
+            decoder
+                .set_options(Options {
+                    scale,
+                    ..Default::default()
+                })
+                .unwrap();
+            decoder.open_borrowed(data).unwrap();
+            let mut dst = [0; 16];
+            let frame = decoder.next_frame_into(&mut dst, 8).unwrap().unwrap();
+            assert!(frame.rows_of(0).all(|row| row
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| *pixel == expected)));
+        }
+    }
+}
+
+#[test]
+#[cfg(not(miri))]
+fn short_animation_buffer_allows_retry_with_a_different_alpha_format() {
+    let bytes = fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("wpd-test-data/dispose_bg_fullframe.webp"),
+    )
+    .unwrap();
+    for mode in [Animation::Composited, Animation::Subframe] {
+        for skip in [0, 1] {
+            let mut reference = Decoder::new();
+            let mut retry = Decoder::new();
+            for d in [&mut reference, &mut retry] {
+                d.set_format(Format::Rgba).unwrap();
+                d.set_animation(mode).unwrap();
+                d.open_borrowed(&bytes).unwrap();
+                for _ in 0..skip {
+                    assert!(d.next_frame().unwrap().is_some());
+                }
+            }
+            assert!(matches!(
+                retry.next_frame_into(&mut [], 0),
+                Err(wpd::api::Error::BufferTooSmall)
+            ));
+            for d in [&mut reference, &mut retry] {
+                d.set_format(Format::RgbaPre).unwrap();
+            }
+            while let Some(expected) = reference.next_frame().unwrap() {
+                let actual = retry.next_frame().unwrap().unwrap();
+                assert_eq!(actual.timestamp(), expected.timestamp());
+                assert!(actual.rows_of(0).eq(expected.rows_of(0)));
+            }
+            assert!(retry.next_frame().unwrap().is_none());
+        }
+    }
+}
+
+#[test]
+#[cfg(not(miri))]
+fn short_stream_buffer_allows_retry_with_a_different_filter() {
+    let bytes = fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("wpd-test-data/lossy.webp"),
+    )
+    .unwrap();
+    let options = Options {
+        bypass_filtering: true,
+        ..Options::default()
+    };
+    let mut reference = Decoder::new();
+    reference.set_format(Format::Bgra).unwrap();
+    reference.set_options(options).unwrap();
+    reference.open_borrowed(&bytes).unwrap();
+    let expected = reference.next_frame().unwrap().unwrap();
+
+    let mut retry = Decoder::new();
+    retry.set_format(Format::Bgra).unwrap();
+    retry.open_stream().unwrap();
+    retry.append(&bytes[..20]).unwrap();
+    assert!(retry.next_frame_into(&mut [], 0).unwrap().is_none());
+    let end = bytes.len() - 1;
+    retry.append(&bytes[20..end]).unwrap();
+    assert!(matches!(
+        retry.next_frame_into(&mut [], 0),
+        Err(wpd::api::Error::BufferTooSmall)
+    ));
+    retry.append(&bytes[end..]).unwrap();
+    retry.end_of_stream().unwrap();
+    retry.set_options(options).unwrap();
+    let got = retry.next_frame().unwrap().unwrap();
+    assert!(got.rows_of(0).eq(expected.rows_of(0)));
+}

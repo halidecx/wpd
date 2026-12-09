@@ -1,6 +1,8 @@
 # wpd
 
-A safe, fast Rust and assembly WebP decoder with a C ABI.
+A fast Rust WebP decoder with portable SIMD and a C ABI.
+
+The timings below were recorded with the previous handwritten assembly backend.
 
 | Image               | Output   | image-webp (ms) | libwebp (ms) | wpd (ms) | libwebp / wpd |
 | ------------------- | -------- | --------------: | -----------: | -------: | ------------: |
@@ -16,8 +18,7 @@ A safe, fast Rust and assembly WebP decoder with a C ABI.
 
 Dependencies:
 
-- Rust
-- `nasm` (on x86)
+- Rust 1.89 or newer
 
 ```sh
 meson setup build
@@ -25,8 +26,10 @@ meson compile -C build
 build/wpd [options] input.webp output.raw
 ```
 
-The build enables assembly by default. Compile with `-Denable_asm=false` for
-memory safety guarantees at the cost of speed.
+The default build uses `fearless_simd` for SSE2 and AVX2 on x86 and NEON on
+AArch64. On 32-bit Arm it uses scalar kernels and preserves the ARMv6 and NEON
+inverse-transform rounding rules. The existing `-Denable_asm=false` option
+selects the scalar Rust kernels.
 
 For minimal binary and library sizes:
 
@@ -70,6 +73,18 @@ while let Some(frame) = decoder.next_frame()? {
 }
 ```
 
+- `next_frame_into(&mut pixels, stride)` writes BGRA or RGBA into your buffer
+  and returns the frame's dimensions and timing. Set the format first. The
+  stride is in bytes and crop, scale, and flip apply to the output. For a VP8L
+  still without output transforms, the decoder can use your buffer as its
+  working canvas, including with odd strides and unaligned rows.
+- BGRA and RGBA preserve VP8L transparency even when the VP8X alpha flag is
+  clear. This applies at native size and when scaling, matching libwebp.
+- `metadata()` copies EXIF, XMP, and ICCP only from complete top-level chunks
+  within the declared RIFF container.
+- Call `decoder.set_allow_missing_final_padding(true)` before opening a file or
+  finishing a stream to accept a missing pad byte after the last odd-sized RIFF
+  chunk.
 - `rows_of()` yields output-order rows, so flips don't need special stride
   handling
 - `open_stream`, `append`, `end_of_stream`, and `partial_frame` provide
@@ -87,8 +102,8 @@ meson test -C build --suite testdata
 
 Test data is maintained at
 [wpd-test-data](https://github.com/halidecx/wpd-test-data), which you can clone
-into the `wpd/` root. `./scripts/testdata.sh` runs end-to-end assembly and
-fallback checks.
+into the `wpd/` root. `./scripts/testdata.sh` runs end-to-end SIMD and fallback
+checks.
 
 For libwebp parity testing and benchmarking against alternative WebP decoders,
 build the optional third-party test binaries:

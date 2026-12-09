@@ -48,7 +48,7 @@ pub struct RowTargets<'a> {
     pub converted: &'a mut Buffer,
     pub ext: Option<&'a mut (dyn RowSink + 'static)>,
     pub converted_rows: &'a mut i32,
-    pub converted_format: &'a mut i32,
+    pub converted_format: &'a mut Option<i32>,
 }
 
 pub(crate) fn export_frame(
@@ -188,17 +188,15 @@ fn pack_rows(
     let mut view = dst.frame_mut();
     let packed = format_premultiplier_4444(dsp, set.out_format);
 
-    for y in rows {
-        let row = view.row(0, y);
-
+    view.map_packed_rows(src, rows, |row, pixels| {
         match pack {
-            Some(pack) => pack(row, src.row(0, y)),
-            None => row.copy_from_slice(src.row(0, y)),
+            Some(pack) => pack(row, pixels),
+            None => row.copy_from_slice(pixels),
         }
         if set.premultiply && !set.animation {
             premultiply_row(dsp, row, set.out_format, packed);
         }
-    }
+    });
 }
 
 fn premultiply_row(dsp: &YuvDsp, row: &mut [u8], format: i32, packed: fn(&mut [u8])) {
@@ -224,6 +222,120 @@ enum Route {
     Pack(RowFn),
     Relabel,
     Copy,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PackedLayout {
+    pub len: usize,
+    pub stride: usize,
+}
+
+impl PackedLayout {
+    fn check(self, options: &Options, width: i32, height: i32) -> Result<(i32, i32)> {
+        let (w, h) = if options.scale.is_some() {
+            super::convert::scaled_size(options, width, height)?
+        } else {
+            (width, height)
+        };
+        let row = w as usize * 4;
+        let span = (h as usize - 1)
+            .checked_mul(self.stride)
+            .and_then(|n| n.checked_add(row));
+        if self.stride < row || span.is_none_or(|n| n > self.len) {
+            return Err(Error::BufferTooSmall);
+        }
+        Ok((w, h))
+    }
+
+    pub(super) fn check_frame(
+        self,
+        options: &Options,
+        w: i32,
+        h: i32,
+        packed: bool,
+    ) -> Result<()> {
+        let crop = super::convert::crop_rect(options, w, h, packed)?;
+        self.check(options, crop.width, crop.height)?;
+        Ok(())
+    }
+}
+
+/// Write the complete packed picture directly to the caller's plane. The
+/// codec and animation canvas keep their native working storage.
+pub(super) fn export_into<'d>(
+    set: &ExportSettings,
+    t: ExportTargets<'_>,
+    src: Frame<'_>,
+    format: Format,
+    dst: &'d mut [u8],
+    stride: usize,
+) -> Result<Handout<'d>> {
+    use super::convert::{convert_yuv_into, crop_image, scale_to_packed};
+    use crate::picture::PlaneMut;
+
+    let view = crop_image(t.options, src)?;
+    let layout = PackedLayout {
+        len: dst.len(),
+        stride,
+    };
+    let (width, height) = layout.check(t.options, view.width, view.height)?;
+    let row = width as usize * format.bpp();
+    let mut plane = PlaneMut::borrowed(dst, stride);
+    if !view.format.is_packed() && t.options.scale.is_some() {
+        scale_to_packed(
+            t.dsp,
+            t.rdsp,
+            t.rescale,
+            &mut plane,
+            &view,
+            (width, height),
+            format,
+            t.options.flip,
+        )?;
+    } else if view.format.is_packed() {
+        let pack = format_packer(t.dsp, format as i32).ok_or(Error::Unsupported)?;
+        let mut write = |y, pixels: &[u8]| {
+            let at = if t.options.flip { height - 1 - y } else { y };
+            pack(plane.row_mut(at, 0, row), pixels);
+        };
+        if t.options.scale.is_some() {
+            crate::rescale::rescale_argb_rows(
+                t.dsp,
+                t.rdsp,
+                &mut t.rescale[0],
+                &view,
+                (width, height),
+                write,
+            )?;
+        } else {
+            for y in 0..height {
+                write(y, view.row(0, y));
+            }
+        }
+    } else {
+        convert_yuv_into(
+            t.dsp,
+            &mut plane,
+            &view,
+            format,
+            t.options.sampling(),
+            set.threads,
+        );
+        if t.options.flip {
+            for y in 0..height / 2 {
+                let (a, b) = plane.row_pair_mut(y, height - 1 - y, 0, row);
+                a.swap_with_slice(b);
+            }
+        }
+    }
+    let mut out = Handout::default();
+    export_own(
+        set,
+        Frame::packed(dst, stride, width, height, format),
+        format as i32,
+        &mut out,
+    );
+    Ok(out)
 }
 
 pub fn export_packed<'a>(
@@ -300,7 +412,14 @@ pub fn export_packed<'a>(
                 if target != Some(Format::ArgbPre) || img.format != Format::Argb {
                     return Err(Error::Unsupported);
                 }
-                if set.animation {
+                if set.animation
+                    || crate::convert::argb_rows_opaque(
+                        &img.plane[0],
+                        img.width as usize,
+                        0,
+                        img.height,
+                    )
+                {
                     Route::Relabel
                 } else {
                     Route::Copy
@@ -378,7 +497,11 @@ pub fn export_still_packed<'a>(
     } = t;
     let format = set.out_format;
     let done = *converted_rows;
-    let first = if *converted_format == format { done } else { 0 };
+    let first = if *converted_format == Some(format) {
+        done
+    } else {
+        0
+    };
     let upto = upto.max(done);
     let converted_from = if format_bpp(format) == 2 {
         still_packed_2byte(set, dsp, options, converted, src, first, upto)?
@@ -391,11 +514,11 @@ pub fn export_still_packed<'a>(
     if let Some(ext) = ext {
         export_external_rows(set, dsp, ext, &dst, format, out, converted_from, upto)?;
         *converted_rows = upto;
-        *converted_format = format;
+        *converted_format = Some(format);
         return Ok(());
     }
     *converted_rows = upto;
-    *converted_format = format;
+    *converted_format = Some(format);
     export_own(set, dst, format, out);
     Ok(())
 }
@@ -579,12 +702,16 @@ pub fn export_still_lossless<'a>(
     } = t;
     let format = set.out_format;
     let done = *converted_rows;
-    let first = if *converted_format == format { done } else { 0 };
+    let first = if *converted_format == Some(format) {
+        done
+    } else {
+        0
+    };
     let upto = upto.max(done);
     let target = Format::from_raw(format);
     let mut finish = || {
         *converted_rows = upto;
-        *converted_format = format;
+        *converted_format = Some(format);
     };
 
     if matches!(target, Some(Format::Yuv420p | Format::Yuva420p)) {

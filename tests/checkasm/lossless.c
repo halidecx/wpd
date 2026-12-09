@@ -226,6 +226,11 @@ static uint32_t map_sample(int regime, int x, uint32_t *run, int *left) {
     }
 }
 
+/* Keep the same source indices across repeated in-place benchmark calls. */
+static void preserve_palette_indices(uint32_t *palette) {
+    for (int x = 0; x < 256; x++) ((uint8_t *)&palette[x])[2] = (uint8_t)x;
+}
+
 static void check_map_color32(WPDLosslessDSP *dsp) {
     LOCAL_ALIGNED_16(uint32_t, palette, [256]);
     LOCAL_ALIGNED_16(uint8_t, src, [4 * MAP_BUF]);
@@ -261,7 +266,8 @@ static void check_map_color32(WPDLosslessDSP *dsp) {
                     fail();
             }
         }
-        bench_new(dst1, src, palette, MAP_PIXELS);
+        preserve_palette_indices(palette);
+        bench_new(src, src, palette, MAP_PIXELS);
     }
 }
 
@@ -304,7 +310,7 @@ static void check_blend_row_argb(WPDLosslessDSP *dsp) {
     declare_func(void, uint8_t *, const uint8_t *, int);
 
     if (check_func(dsp->blend_row_argb, "blend_row_argb")) {
-        for (int mode = 0; mode < 5; mode++) {
+        for (int mode = 0; mode < 6; mode++) {
             for (size_t i = 0; i < sizeof(lengths) / sizeof(*lengths); i++) {
                 const int n   = lengths[i];
                 int       run = 0;
@@ -324,6 +330,11 @@ static void check_blend_row_argb(WPDLosslessDSP *dsp) {
                             run = rnd() % 3;
                         if (run < 2 && rnd() % 97)
                             src[x] = run ? 255 : 0;
+                    } else if (mode == 5) {
+                        /* One partial alpha in an otherwise binary group. */
+                        src[x] = (x / 4) % 32 == (int)(i % 32)
+                            ? 1 + rnd() % 254
+                            : (rnd() & 1 ? 255 : 0);
                     }
                     memcpy(dst1 + x, dst0 + x, 4);
                 }
@@ -440,27 +451,37 @@ static void check_color_row(WPDLosslessDSP *dsp) {
     declare_func(void, uint32_t *, const uint32_t *, int, uint32_t);
 
     if (check_func(dsp->color_row, "color_row")) {
-        for (size_t i = 0; i < sizeof(lengths) / sizeof(*lengths); i++) {
-            const int      n    = lengths[i];
-            const uint32_t mult = (uint32_t)rnd();
+        for (size_t i = 0; i < sizeof(lengths) / sizeof(*lengths); i++)
+            for (int pass = 0; pass < 3; pass++) {
+                const int n          = lengths[i];
+                uint8_t   weights[4] = {(uint8_t)rnd(),
+                                        (uint8_t)rnd(),
+                                        (uint8_t)rnd(),
+                                        (uint8_t)rnd()};
+                if (pass == 1)
+                    weights[1] = 0;
+                if (pass == 2)
+                    weights[2] = weights[3] = 0;
+                uint32_t mult;
+                memcpy(&mult, weights, sizeof(mult));
 
-            for (int x = 0; x < BUF_PIXELS; x++) {
-                src[x]  = (uint32_t)rnd();
-                dst0[x] = dst1[x] = (uint32_t)rnd();
+                for (int x = 0; x < BUF_PIXELS; x++) {
+                    src[x]  = (uint32_t)rnd();
+                    dst0[x] = dst1[x] = (uint32_t)rnd();
+                }
+
+                call_ref(dst0, src, n, mult);
+                call_new(dst1, src, n, mult);
+                if (memcmp(dst0, dst1, sizeof(dst0)))
+                    fail();
+
+                memcpy(dst0, src, sizeof(dst0));
+                memcpy(dst1, src, sizeof(dst1));
+                call_ref(dst0, dst0, n, mult);
+                call_new(dst1, dst1, n, mult);
+                if (memcmp(dst0, dst1, sizeof(dst0)))
+                    fail();
             }
-
-            call_ref(dst0, src, n, mult);
-            call_new(dst1, src, n, mult);
-            if (memcmp(dst0, dst1, sizeof(dst0)))
-                fail();
-
-            memcpy(dst0, src, sizeof(dst0));
-            memcpy(dst1, src, sizeof(dst1));
-            call_ref(dst0, dst0, n, mult);
-            call_new(dst1, dst1, n, mult);
-            if (memcmp(dst0, dst1, sizeof(dst0)))
-                fail();
-        }
         bench_new(dst1, src, MAX_PIXELS, 0x00204060u);
     }
 }
@@ -500,10 +521,11 @@ static void check_blend_regimes(WPDLosslessDSP *dsp, int premult) {
     LOCAL_ALIGNED_16(uint8_t, src, [4 * MAX_PIXELS]);
     LOCAL_ALIGNED_16(uint8_t, dst0, [4 * MAX_PIXELS]);
     LOCAL_ALIGNED_16(uint8_t, dst1, [4 * MAX_PIXELS]);
-    static const char *names[] = {"random", "opaque", "clear", "binary"};
+    static const char *names[] = {
+        "random", "opaque", "clear", "binary", "opaque_canvas"};
     declare_func(void, uint8_t *, const uint8_t *, int);
 
-    for (int regime = 0; regime < 4; regime++) {
+    for (int regime = 0; regime < (premult ? 4 : 5); regime++) {
         if (check_func(
                 premult ? dsp->blend_row_argb_premult : dsp->blend_row_argb,
                 "blend_row_argb%s_%s",
@@ -518,6 +540,12 @@ static void check_blend_regimes(WPDLosslessDSP *dsp, int premult) {
                     src[x] = 0;
                 if (regime == 3)
                     src[x] = rnd() & 1 ? 255 : 0;
+                if (regime == 4) {
+                    dst0[x] = 255;
+                    /* Mixed lanes exercise the two exact-alpha endpoints. */
+                    if ((x / 4) % 8 < 2)
+                        src[x] = (x / 4) & 1 ? 255 : 0;
+                }
                 if (premult && !src[x])
                     WPD_WN32A(src + x, 0);
             }
@@ -585,8 +613,9 @@ static void check_map_regimes(WPDLosslessDSP *dsp) {
                 (uint8_t *)dst1, (const uint8_t *)src, palette, MAP_PIXELS);
             if (memcmp(dst0, dst1, sizeof(dst0)))
                 fail();
+            preserve_palette_indices(palette);
             bench_new(
-                (uint8_t *)dst1, (const uint8_t *)src, palette, MAP_PIXELS);
+                (uint8_t *)src, (const uint8_t *)src, palette, MAP_PIXELS);
         }
     }
 }

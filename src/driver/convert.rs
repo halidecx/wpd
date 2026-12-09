@@ -6,7 +6,9 @@ use crate::error::{Error, Result};
 use crate::image::{self, ceil_rshift, Crop, Format};
 use crate::options::Options;
 use crate::picture::{Buffer, Frame, PlaneMut, PlaneRef};
-use crate::rescale::{rescale_plane, rescale_plane_weighted, Scratch, Scratches};
+use crate::rescale::{
+    rescale_plane, rescale_plane_weighted, PlaneRows, Scratch, Scratches,
+};
 
 pub fn format_is_packed(format: i32) -> bool {
     Format::from_raw(format).is_some_and(Format::is_packed)
@@ -72,21 +74,30 @@ pub fn scaled_size(
     Ok((w, h))
 }
 
-pub fn crop_image<'a>(options: &Options, src: Frame<'a>) -> Result<Frame<'a>> {
-    let Some((left, top, width, height)) = options.crop else {
-        return Ok(src);
-    };
-    let crop = Crop {
+pub(super) fn crop_rect(
+    options: &Options,
+    w: i32,
+    h: i32,
+    packed: bool,
+) -> Result<Crop> {
+    let (left, top, width, height) = options.crop_or(w, h);
+    let mut crop = Crop {
         left,
         top,
         width,
         height,
     };
-    let packed = src.format.is_packed();
-    let (left, top) = image::crop_origin(&crop, src.width, src.height, packed)
-        .map_err(|_| Error::InvalidArgument)?;
+    (crop.left, crop.top) =
+        image::crop_origin(&crop, w, h, packed).map_err(|_| Error::InvalidArgument)?;
+    Ok(crop)
+}
 
-    src.window(left, top, crop.width, crop.height)
+pub fn crop_image<'a>(options: &Options, src: Frame<'a>) -> Result<Frame<'a>> {
+    if options.crop.is_none() {
+        return Ok(src);
+    }
+    let crop = crop_rect(options, src.width, src.height, src.format.is_packed())?;
+    src.window(crop.left, crop.top, crop.width, crop.height)
 }
 
 /// One plane's share of a rescale. The rescaler accumulates down the rows and
@@ -241,6 +252,51 @@ fn scale_image(
     Ok(())
 }
 
+/// Scale and consume matching Y, U and V rows together. Only the packed
+/// result needs a full frame of storage on the single-thread path.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn scale_to_packed(
+    dsp: &YuvDsp,
+    rdsp: &RescaleDsp,
+    scratch: &mut Scratches,
+    dst: &mut PlaneMut<'_>,
+    view: &Frame<'_>,
+    output: (i32, i32),
+    target: Format,
+    flip: bool,
+) -> Result<()> {
+    let (width, height) = output;
+    let input = (view.width, view.height);
+    let sub = u32::from(!view.chroma_full);
+    let chroma = (ceil_rshift(view.width, sub), ceil_rshift(view.height, sub));
+    let [ys, us, vs, alphas] = scratch;
+    let mut y = PlaneRows::new(rdsp, ys, view.plane[0], input, output)?;
+    let mut u = PlaneRows::new(rdsp, us, view.plane[1], chroma, output)?;
+    let mut v = PlaneRows::new(rdsp, vs, view.plane[2], chroma, output)?;
+    let layout = target.layout();
+    let mut alpha = if let Some(dispatch) = dsp
+        .alpha_dispatcher(layout)
+        .filter(|_| view.format.nb_components() == 4)
+    {
+        Some((
+            dispatch,
+            PlaneRows::new(rdsp, alphas, view.plane[3], input, output)?,
+        ))
+    } else {
+        None
+    };
+    let convert = dsp.yuv444_row[layout];
+    for j in 0..height {
+        let at = if flip { height - 1 - j } else { j };
+        let row = dst.row_mut(at, 0, width as usize * target.bpp());
+        convert(row, y.next(), u.next(), v.next());
+        if let Some((dispatch, plane)) = &mut alpha {
+            dispatch(row, plane.next());
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn transform_image<'a>(
     dsp: &YuvDsp,
@@ -268,6 +324,25 @@ pub fn transform_image<'a>(
         && src.format.nb_components() == 4;
     let (width, height) = scaled_size(options, view.width, view.height)?;
 
+    if let Some(target) =
+        Format::from_raw(format).filter(|f| f.bpp() >= 3 && !f.is_premultiplied())
+    {
+        if chroma_full && threads == 1 {
+            scaled.alloc_packed(width, height, target.bpp(), target)?;
+            scaled.premultiplied = view.premultiplied;
+            scale_to_packed(
+                dsp,
+                rdsp,
+                scratch,
+                &mut scaled.frame_mut().planes_mut()[0],
+                &view,
+                (width, height),
+                target,
+                false,
+            )?;
+            return Ok(scaled.frame());
+        }
+    }
     scale_image(
         dsp,
         rdsp,
@@ -302,7 +377,6 @@ pub fn convert_to_packed(
     premultiply_packed: bool,
     threads: usize,
 ) -> Result<()> {
-    let layout = format_layout(format);
     let target = Format::from_raw(format).unwrap_or(Format::Argb);
 
     if target.bpp() == 2 {
@@ -321,14 +395,33 @@ pub fn convert_to_packed(
 
     dst.alloc_packed(width, height, target.bpp(), target)?;
 
+    convert_yuv_into(
+        dsp,
+        &mut dst.frame_mut().planes_mut()[0],
+        src,
+        target,
+        sampling,
+        threads,
+    );
+    Ok(())
+}
+
+pub(super) fn convert_yuv_into(
+    dsp: &YuvDsp,
+    plane: &mut PlaneMut<'_>,
+    src: &Frame<'_>,
+    format: Format,
+    sampling: Sampling,
+    threads: usize,
+) {
+    let layout = format.layout();
+    let (width, height) = (src.width, src.height);
     let planes = yuv_planes(src);
-    let mut out = dst.frame_mut();
-    let plane = &mut out.planes_mut()[0];
     let (w, h) = (width as usize, height as usize);
 
     if src.chroma_full {
         crate::convert::yuv444_to_packed(dsp, layout, plane, &planes, w, 0, h, threads);
-        return Ok(());
+        return;
     }
     if sampling == Sampling::Simple {
         crate::convert::yuv420_to_packed_simple(
@@ -347,7 +440,6 @@ pub fn convert_to_packed(
             dsp, layout, plane, &planes, w, h, 0, h, threads,
         );
     }
-    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -372,14 +464,12 @@ fn convert_to_packed_2byte(
     let mut out = dst.frame_mut();
 
     if src.format == Format::Argb {
-        for y in 0..src.height {
-            let row = out.row(0, y);
-
-            pack(row, src.row(0, y));
+        out.map_packed_rows(src, 0..src.height, |row, pixels| {
+            pack(row, pixels);
             if let Some(premultiply) = premultiply {
                 premultiply(row);
             }
-        }
+        });
         return Ok(());
     }
 
@@ -434,6 +524,8 @@ pub fn ensure_yuva_rows(
     let w = width as usize;
 
     if src.format == Format::Argb {
+        let want_alpha = want_alpha
+            && !crate::convert::argb_rows_opaque(&src.plane[0], w, row_start, row_end);
         crate::convert::argb_to_yuva(
             dsp,
             out.planes_mut(),
@@ -493,6 +585,110 @@ pub fn ensure_yuva(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scaled_planar_output_keeps_its_planes() {
+        let mut src = Buffer::default();
+        src.alloc_planar(11, 7, true).unwrap();
+        for target in [Format::Yuv420p, Format::Yuva420p] {
+            let mut scaled = Buffer::default();
+            let options = Options {
+                scale: Some((19, 13)),
+                ..Options::default()
+            };
+            let view = transform_image(
+                &YuvDsp::default(),
+                &RescaleDsp::default(),
+                &options,
+                &mut Scratches::default(),
+                &mut scaled,
+                src.frame(),
+                target as i32,
+                1,
+            )
+            .unwrap();
+            assert!(!view.chroma_full);
+            for p in 0..target.nb_components() {
+                assert_eq!(view.row(p, view.rows(p) - 1).len(), view.row_len(p));
+            }
+        }
+    }
+
+    #[test]
+    fn streamed_scaling_matches_scaling_the_planes_first() {
+        let dsp = YuvDsp::default();
+        let rdsp = RescaleDsp::default();
+        let mut scratch = Scratches::default();
+        let (mut src, mut planes, mut expected, mut packed) = (
+            Buffer::default(),
+            Buffer::default(),
+            Buffer::default(),
+            Buffer::default(),
+        );
+        for (sw, sh, dw, dh) in [
+            (1, 1, 23, 13),
+            (17, 1, 31, 9),
+            (17, 9, 1, 1),
+            (17, 9, 31, 23),
+            (33, 7, 11, 32),
+            (7, 21, 32, 5),
+        ] {
+            for subsample in [false, true] {
+                src.alloc_planar(sw, sh, subsample).unwrap();
+                for p in 0..4 {
+                    let mut view = src.frame_mut();
+                    for y in 0..view.rows(p) {
+                        for (x, v) in view.row(p, y).iter_mut().enumerate() {
+                            *v = (x * 17 + (y / 3) as usize * 31 + p * 47) as u8;
+                        }
+                    }
+                }
+                for fmt in [Format::Yuv420p, Format::Yuva420p] {
+                    src.format = Some(fmt);
+                    scale_image(
+                        &dsp,
+                        &rdsp,
+                        &mut scratch,
+                        &mut planes,
+                        &src.frame(),
+                        dw,
+                        dh,
+                        true,
+                        false,
+                        1,
+                    )
+                    .unwrap();
+                    for target in [Format::Rgba, Format::Bgr] {
+                        convert_to_packed(
+                            &dsp,
+                            &mut expected,
+                            &planes.frame(),
+                            target as i32,
+                            Sampling::Full,
+                            false,
+                            1,
+                        )
+                        .unwrap();
+                        packed.alloc_packed(dw, dh, target.bpp(), target).unwrap();
+                        scale_to_packed(
+                            &dsp,
+                            &rdsp,
+                            &mut scratch,
+                            &mut packed.frame_mut().planes_mut()[0],
+                            &src.frame(),
+                            (dw, dh),
+                            target,
+                            false,
+                        )
+                        .unwrap();
+                        for y in 0..dh {
+                            assert_eq!(packed.frame().row(0,y),expected.frame().row(0,y),"{sw}x{sh} to {dw}x{dh}, {fmt:?} to {target:?}, row {y}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn full_chroma_is_preserved_by_scaling_and_averaged_for_planar_output() {
