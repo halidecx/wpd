@@ -48,7 +48,7 @@ pub struct RowTargets<'a> {
     pub converted: &'a mut Buffer,
     pub ext: Option<&'a mut (dyn RowSink + 'static)>,
     pub converted_rows: &'a mut i32,
-    pub converted_format: &'a mut i32,
+    pub converted_format: &'a mut Option<i32>,
 }
 
 pub(crate) fn export_frame(
@@ -383,7 +383,11 @@ pub fn export_still_packed<'a>(
     } = t;
     let format = set.out_format;
     let done = *converted_rows;
-    let first = if *converted_format == format { done } else { 0 };
+    let first = if *converted_format == Some(format) {
+        done
+    } else {
+        0
+    };
     let upto = upto.max(done);
     let converted_from = if format_bpp(format) == 2 {
         still_packed_2byte(set, dsp, options, converted, src, first, upto)?
@@ -396,11 +400,11 @@ pub fn export_still_packed<'a>(
     if let Some(ext) = ext {
         export_external_rows(set, dsp, ext, &dst, format, out, converted_from, upto)?;
         *converted_rows = upto;
-        *converted_format = format;
+        *converted_format = Some(format);
         return Ok(());
     }
     *converted_rows = upto;
-    *converted_format = format;
+    *converted_format = Some(format);
     export_own(set, dst, format, out);
     Ok(())
 }
@@ -584,12 +588,16 @@ pub fn export_still_lossless<'a>(
     } = t;
     let format = set.out_format;
     let done = *converted_rows;
-    let first = if *converted_format == format { done } else { 0 };
+    let first = if *converted_format == Some(format) {
+        done
+    } else {
+        0
+    };
     let upto = upto.max(done);
     let target = Format::from_raw(format);
     let mut finish = || {
         *converted_rows = upto;
-        *converted_format = format;
+        *converted_format = Some(format);
     };
 
     if matches!(target, Some(Format::Yuv420p | Format::Yuva420p)) {
