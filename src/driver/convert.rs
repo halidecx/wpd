@@ -245,14 +245,16 @@ fn scale_image(
 
 /// Scale and consume matching Y, U and V rows together. Only the packed
 /// result needs a full frame of storage on the single-thread path.
-fn scale_to_packed(
+#[allow(clippy::too_many_arguments)]
+pub(super) fn scale_to_packed(
     dsp: &YuvDsp,
     rdsp: &RescaleDsp,
     scratch: &mut Scratches,
-    scaled: &mut Buffer,
+    dst: &mut PlaneMut<'_>,
     view: &Frame<'_>,
     output: (i32, i32),
     target: Format,
+    flip: bool,
 ) -> Result<()> {
     let (width, height) = output;
     let input = (view.width, view.height);
@@ -274,12 +276,10 @@ fn scale_to_packed(
     } else {
         None
     };
-    scaled.alloc_packed(width, height, target.bpp(), target)?;
-    scaled.premultiplied = view.premultiplied;
-    let mut dst = scaled.frame_mut();
     let convert = dsp.yuv444_row[layout];
     for j in 0..height {
-        let row = dst.row(0, j);
+        let at = if flip { height - 1 - j } else { j };
+        let row = dst.row_mut(at, 0, width as usize * target.bpp());
         convert(row, y.next(), u.next(), v.next());
         if let Some((dispatch, plane)) = &mut alpha {
             dispatch(row, plane.next());
@@ -319,14 +319,17 @@ pub fn transform_image<'a>(
         Format::from_raw(format).filter(|f| f.bpp() >= 3 && !f.is_premultiplied())
     {
         if chroma_full && threads == 1 {
+            scaled.alloc_packed(width, height, target.bpp(), target)?;
+            scaled.premultiplied = view.premultiplied;
             scale_to_packed(
                 dsp,
                 rdsp,
                 scratch,
-                scaled,
+                &mut scaled.frame_mut().planes_mut()[0],
                 &view,
                 (width, height),
                 target,
+                false,
             )?;
             return Ok(scaled.frame());
         }
@@ -365,7 +368,6 @@ pub fn convert_to_packed(
     premultiply_packed: bool,
     threads: usize,
 ) -> Result<()> {
-    let layout = format_layout(format);
     let target = Format::from_raw(format).unwrap_or(Format::Argb);
 
     if target.bpp() == 2 {
@@ -384,14 +386,33 @@ pub fn convert_to_packed(
 
     dst.alloc_packed(width, height, target.bpp(), target)?;
 
+    convert_yuv_into(
+        dsp,
+        &mut dst.frame_mut().planes_mut()[0],
+        src,
+        target,
+        sampling,
+        threads,
+    );
+    Ok(())
+}
+
+pub(super) fn convert_yuv_into(
+    dsp: &YuvDsp,
+    plane: &mut PlaneMut<'_>,
+    src: &Frame<'_>,
+    format: Format,
+    sampling: Sampling,
+    threads: usize,
+) {
+    let layout = format.layout();
+    let (width, height) = (src.width, src.height);
     let planes = yuv_planes(src);
-    let mut out = dst.frame_mut();
-    let plane = &mut out.planes_mut()[0];
     let (w, h) = (width as usize, height as usize);
 
     if src.chroma_full {
         crate::convert::yuv444_to_packed(dsp, layout, plane, &planes, w, 0, h, threads);
-        return Ok(());
+        return;
     }
     if sampling == Sampling::Simple {
         crate::convert::yuv420_to_packed_simple(
@@ -410,7 +431,6 @@ pub fn convert_to_packed(
             dsp, layout, plane, &planes, w, h, 0, h, threads,
         );
     }
-    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -640,14 +660,16 @@ mod tests {
                             1,
                         )
                         .unwrap();
+                        packed.alloc_packed(dw, dh, target.bpp(), target).unwrap();
                         scale_to_packed(
                             &dsp,
                             &rdsp,
                             &mut scratch,
-                            &mut packed,
+                            &mut packed.frame_mut().planes_mut()[0],
                             &src.frame(),
                             (dw, dh),
                             target,
+                            false,
                         )
                         .unwrap();
                         for y in 0..dh {

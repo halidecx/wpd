@@ -499,3 +499,75 @@ fn settings_changed_mid_animation_reach_the_next_frame() {
         }
     }
 }
+
+#[test]
+#[cfg(not(miri))]
+fn caller_buffer_matches_borrowed_pixels_and_frame_timing() {
+    for name in ["odd_a_lossy", "palette2bpp_rgb", "mixed_codecs", "lossy"] {
+        let data = fs::read(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("wpd-test-data")
+                .join(format!("{name}.webp")),
+        )
+        .unwrap();
+        for (format, options) in [
+            (Format::Bgra, Options::default()),
+            (
+                Format::Rgba,
+                Options {
+                    crop: Some((1, 1, 15, 17)),
+                    flip: true,
+                    ..Options::default()
+                },
+            ),
+            (
+                Format::Bgra,
+                Options {
+                    crop: Some((1, 1, 15, 17)),
+                    scale: Some((9, 0)),
+                    flip: true,
+                    ..Options::default()
+                },
+            ),
+        ] {
+            let mut borrowed = Decoder::new();
+            let mut direct = Decoder::new();
+            for d in [&mut borrowed, &mut direct] {
+                d.set_format(format).unwrap();
+                d.set_options(options).unwrap();
+                d.open_borrowed(&data).unwrap();
+            }
+            while let Some(expected) = borrowed.next_frame().unwrap() {
+                let row = expected.width() as usize * 4;
+                let stride = row + 3;
+                let len = (expected.height() as usize - 1) * stride + row;
+                let mut dst = vec![0xac; len + 2];
+                assert!(matches!(
+                    direct.next_frame_into(&mut dst[1..len], stride),
+                    Err(wpd::api::Error::BufferTooSmall)
+                ));
+                assert!(dst.iter().all(|&b| b == 0xac));
+                let actual = direct
+                    .next_frame_into(&mut dst[1..=len], stride)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    (actual.width(), actual.height(), actual.format()),
+                    (expected.width(), expected.height(), format)
+                );
+                assert_eq!(
+                    (actual.timestamp(), actual.duration()),
+                    (expected.timestamp(), expected.duration())
+                );
+                for (got, want) in actual.rows_of(0).zip(expected.rows_of(0)) {
+                    assert_eq!(got, want, "{name} {format:?}");
+                }
+                assert_eq!((dst[0], dst[len + 1]), (0xac, 0xac));
+                assert!(dst[1..=len]
+                    .chunks(stride)
+                    .all(|r| r[row..].iter().all(|&b| b == 0xac)));
+            }
+            assert!(direct.next_frame_into(&mut [], 0).unwrap().is_none());
+        }
+    }
+}

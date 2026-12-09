@@ -209,12 +209,14 @@ fn split_bands<'p>(
     let mut bands = Vec::with_capacity(n);
     let mut rest = dst.reborrow();
 
-    for i in 0..n {
+    for i in 0..n - 1 {
         let (head, tail) = rest.split_rows_at(cuts[i + 1] as i32);
 
         bands.push((head, cuts[i], cuts[i + 1]));
         rest = tail;
     }
+    // The final row may end at its last pixel, before a full stride.
+    bands.push((rest, cuts[n - 1], row_end));
     bands
 }
 

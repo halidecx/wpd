@@ -328,7 +328,7 @@ impl<'a> Decoder<'a> {
         }
 
         let size = size as usize;
-        let padded = size + (size & 1);
+        let padded = self.scan.chunk_span(at, size);
 
         if self.end - (at + 8) < padded {
             return None;
@@ -388,8 +388,8 @@ impl<'a> Decoder<'a> {
                     let p = self.input.chunk(at, payload_size.min(10));
                     let (w, h) = bitstream_size(chunk_type, p, payload_size)?;
 
-                    return (fits(w, h) && w <= declared_width && h <= declared_height)
-                        .then_some((declared_width, declared_height));
+                    return ((w, h) == (declared_width, declared_height))
+                        .then_some((w, h));
                 }
                 _ => {}
             }
@@ -561,6 +561,10 @@ impl<'a> Decoder<'a> {
         let sub = match self.take_ahead(base) {
             Some(out) => out,
             None => {
+                // The ahead queue checks geometry before admitting a job. Apply
+                // the same check before the serial codecs allocate their planes.
+                self.anmf_declared_fit(base, size)
+                    .ok_or(Error::InvalidData)?;
                 let (frame, _, env) = self.frame_parts();
 
                 frame.decode_anmf_image(&env, base, size)
@@ -572,35 +576,9 @@ impl<'a> Decoder<'a> {
         let mut which = sub?;
 
         self.anim.frame_has_alpha = self.frame.frame_has_alpha(which);
-        let (sub_width, sub_height, sub_format) = {
-            let img = self.frame_of(which);
-
-            (img.width, img.height, img.format)
-        };
-
-        if sub_width != declared_width || sub_height != declared_height {
-            crate::log::warning_args(format_args!(
-                "ANMF declares {declared_width}x{declared_height} but the image is \
-                 {sub_width}x{sub_height}"
-            ));
-        }
-        if sub_width > declared_width
-            || sub_height > declared_height
-            || self.anim.pos_x + sub_width > self.canvas_width
-            || self.anim.pos_y + sub_height > self.canvas_height
-        {
-            crate::log::error_args(format_args!(
-                "Frame ({sub_width}x{sub_height} at pos {}x{}) does not fit into \
-                 canvas ({}x{})",
-                self.anim.pos_x, self.anim.pos_y, self.canvas_width, self.canvas_height
-            ));
-            return Err(Error::InvalidData);
-        }
-
+        let sub_format = self.frame_of(which).format;
         let mut pl = self.placement();
 
-        /* Geometry follows ANMF declarations. libwebp demux instead replaces
-         * them with bitstream dimensions; mismatched files intentionally differ. */
         self.anim.key_frame = pl.geom.is_key_frame(declared_width, declared_height);
         pl.geom.frame.key_frame = self.anim.key_frame;
 

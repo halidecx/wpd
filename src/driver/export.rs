@@ -224,6 +224,90 @@ enum Route {
     Copy,
 }
 
+/// Write the complete packed picture directly to the caller's plane. The
+/// codec and animation canvas keep their native working storage.
+pub(super) fn export_into<'d>(
+    set: &ExportSettings,
+    t: ExportTargets<'_>,
+    src: Frame<'_>,
+    format: Format,
+    dst: &'d mut [u8],
+    stride: usize,
+) -> Result<Handout<'d>> {
+    use super::convert::{convert_yuv_into, crop_image, scale_to_packed, scaled_size};
+    use crate::picture::PlaneMut;
+
+    let view = crop_image(t.options, src)?;
+    let (width, height) = if t.options.scale.is_some() {
+        scaled_size(t.options, view.width, view.height)?
+    } else {
+        (view.width, view.height)
+    };
+    let row = width as usize * format.bpp();
+    let span = (height as usize - 1)
+        .checked_mul(stride)
+        .and_then(|n| n.checked_add(row));
+    if stride < row || span.is_none_or(|n| n > dst.len()) {
+        return Err(Error::BufferTooSmall);
+    }
+    let mut plane = PlaneMut::borrowed(dst, stride);
+    if !view.format.is_packed() && t.options.scale.is_some() {
+        scale_to_packed(
+            t.dsp,
+            t.rdsp,
+            t.rescale,
+            &mut plane,
+            &view,
+            (width, height),
+            format,
+            t.options.flip,
+        )?;
+    } else if view.format.is_packed() {
+        let img = if t.options.scale.is_some() {
+            transform_image(
+                t.dsp,
+                t.rdsp,
+                t.options,
+                t.rescale,
+                t.transformed,
+                src,
+                format as i32,
+                set.threads,
+            )?
+        } else {
+            view
+        };
+        let img = if t.options.flip { img.flipped() } else { img };
+        let pack = format_packer(t.dsp, format as i32).ok_or(Error::Unsupported)?;
+        for y in 0..height {
+            pack(plane.row_mut(y, 0, row), img.row(0, y));
+        }
+    } else {
+        convert_yuv_into(
+            t.dsp,
+            &mut plane,
+            &view,
+            format,
+            t.options.sampling(),
+            set.threads,
+        );
+        if t.options.flip {
+            for y in 0..height / 2 {
+                let (a, b) = plane.row_pair_mut(y, height - 1 - y, 0, row);
+                a.swap_with_slice(b);
+            }
+        }
+    }
+    let mut out = Handout::default();
+    export_own(
+        set,
+        Frame::packed(dst, stride, width, height, format),
+        format as i32,
+        &mut out,
+    );
+    Ok(out)
+}
+
 pub fn export_packed<'a>(
     set: &ExportSettings,
     t: ExportTargets<'a>,

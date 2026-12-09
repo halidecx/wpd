@@ -129,6 +129,7 @@ pub struct Info {
 pub struct Scan {
     pos: usize,
     riff_end: u64,
+    unpadded_chunk: Option<usize>,
     info: Info,
     vp8x: bool,
     vp8x_flags: u8,
@@ -521,6 +522,25 @@ impl Scan {
         partial: bool,
         collect_frames: bool,
     ) -> Result<()> {
+        self.headers_with_padding(buf, base, partial, collect_frames, false)
+    }
+
+    pub(crate) fn chunk_span(&self, pos: usize, size: usize) -> usize {
+        if self.unpadded_chunk == Some(pos) {
+            size
+        } else {
+            size + (size & 1)
+        }
+    }
+
+    pub(crate) fn headers_with_padding(
+        &mut self,
+        buf: &[u8],
+        base: usize,
+        partial: bool,
+        collect_frames: bool,
+        allow_missing_final_padding: bool,
+    ) -> Result<()> {
         let size = base + buf.len();
         let mut partial_still = false;
 
@@ -542,7 +562,7 @@ impl Scan {
         self.info.end = size;
         if self.riff_end < size as u64 {
             self.info.end = self.riff_end as usize;
-        } else if self.riff_end > size as u64 {
+        } else if self.riff_end > size as u64 && self.unpadded_chunk.is_none() {
             self.info.truncated = true;
         }
 
@@ -559,12 +579,19 @@ impl Scan {
                 self.info.truncated = true;
                 break;
             }
-            let padded = size as usize + (size & 1) as usize;
+            // Writers may count the absent pad in RIFF's size or omit it there
+            // too. In either case the entire odd payload must reach EOF.
+            if allow_missing_final_padding
+                && size & 1 != 0
+                && self.info.end == base + buf.len()
+                && self.info.end - (self.pos + 8) == size as usize
+                && self.riff_end <= self.info.end as u64 + 1
+            {
+                self.unpadded_chunk = Some(self.pos);
+                self.info.truncated = false;
+            }
+            let padded = self.chunk_span(self.pos, size as usize);
 
-            // Require the RIFF pad byte even for a final odd-sized VP8L chunk.
-            // A complete image payload without that byte is still Truncated.
-            // This is intentional: libwebp accepts lossless_no_padding.webp,
-            // but wpd requires the complete RIFF chunk, including its padding.
             if self.info.end - (self.pos + 8) < padded {
                 let avail = self.info.end - (self.pos + 8);
 

@@ -56,6 +56,9 @@ pub struct Options {
     /// decoded, so a caller facing untrusted input can bound the memory and
     /// time a few bytes of header may ask for; dav1d's `frame_size_limit`.
     pub frame_size_limit: u32,
+    /// Accept an odd-sized final RIFF chunk missing only its pad byte.
+    /// Set before opening the file or finishing a stream. Defaults to false.
+    pub allow_missing_final_padding: bool,
 }
 
 impl Default for Options {
@@ -68,6 +71,7 @@ impl Default for Options {
             flip: false,
             n_threads: 0,
             frame_size_limit: 0,
+            allow_missing_final_padding: false,
         }
     }
 }

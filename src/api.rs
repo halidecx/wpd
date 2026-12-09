@@ -41,7 +41,7 @@ pub enum Metadata {
     Xmp,
 }
 
-/// A decoded picture, borrowed from the [`Decoder`] that produced it.
+/// A decoded picture borrowing its pixels from the decoder or the caller's buffer.
 pub struct Picture<'a> {
     out: Handout<'a>,
 }
@@ -453,6 +453,36 @@ impl<'a> Decoder<'a> {
         }
     }
 
+    /// Decode the next frame into caller-owned BGRA or RGBA pixels. Select
+    /// either format with [`set_format`](Self::set_format) first. Cropping,
+    /// scaling and flipping apply as for [`next_frame`](Self::next_frame).
+    /// The returned picture borrows only `dst` and carries the frame timing.
+    ///
+    /// `stride` is the distance in bytes between row starts. It must be at
+    /// least four times the output width. The last row needs no trailing
+    /// padding. Bytes outside the visible rows are left untouched.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidArgument`] for another output format, or
+    /// [`Error::BufferTooSmall`] if the stride or slice cannot hold the
+    /// picture. A short buffer can be replaced and the same frame retried.
+    /// Input and transform errors are as for [`next_frame`](Self::next_frame).
+    pub fn next_frame_into<'d>(
+        &mut self,
+        dst: &'d mut [u8],
+        stride: usize,
+    ) -> Result<Option<Picture<'d>>> {
+        self.failed = None;
+        match self.inner.next_picture_into(dst, stride) {
+            Ok(out) => Ok(out.map(|out| Picture { out })),
+            Err(failure) => {
+                self.failed = Some(driver::described(failure));
+                Err(failure.1)
+            }
+        }
+    }
+
     /// The rows decoded so far of a still being streamed, with how many of
     /// them are valid, or `None` if there is none yet. The count is zero for
     /// animations and for cropped, scaled, or flipped output. The frame is not
@@ -529,6 +559,67 @@ mod tests {
         b'8', b'L', 0x0e, 0, 0, 0, 0x2f, 0x00, 0x00, 0x00, 0x00, 0x07, 0x10, 0x11,
         0x11, 0x88, 0x88, 0xfe, 0x07, 0x00,
     ];
+
+    #[test]
+    fn caller_buffer_checks_stride_and_survives_decoder_drop() {
+        let mut out = [0; 16];
+        let mut d = Decoder::new();
+        d.open_borrowed(ONE_PIXEL).unwrap();
+        assert!(matches!(
+            d.next_frame_into(&mut out, 4),
+            Err(Error::InvalidArgument)
+        ));
+        d.set_format(Format::Rgba).unwrap();
+        d.set_options(Options {
+            scale: Some((2, 2)),
+            ..Options::default()
+        })
+        .unwrap();
+        for stride in [7, usize::MAX] {
+            assert!(matches!(
+                d.next_frame_into(&mut out, stride),
+                Err(Error::BufferTooSmall)
+            ));
+        }
+        let frame = d.next_frame_into(&mut out, 8).unwrap().unwrap();
+        drop(d);
+        assert_eq!(frame.row(0, 0), frame.row(0, 1));
+        assert_eq!(frame.row(0, 0).as_ptr(), out.as_ptr());
+    }
+
+    #[test]
+    fn missing_final_padding_is_opt_in_and_requires_the_whole_payload() {
+        // Give the valid image an odd payload followed by its RIFF pad.
+        let mut data = ONE_PIXEL.to_vec();
+        data[4] += 2;
+        data[16] += 1;
+        data.extend([0, 0]);
+        let mut strict = Decoder::new();
+        strict.open(&data).unwrap();
+        data.pop();
+        assert_eq!(strict.open(&data), Err(Error::Truncated));
+        let mut d = Decoder::new();
+        d.set_options(Options {
+            allow_missing_final_padding: true,
+            ..Options::default()
+        })
+        .unwrap();
+        for riff_size in [data.len() - 7, data.len() - 8] {
+            data[4..8].copy_from_slice(&(riff_size as u32).to_le_bytes());
+            d.open(&data).unwrap();
+            assert!(d.next_frame().unwrap().is_some());
+            d.open_stream().unwrap();
+            for bytes in data.chunks(3) {
+                d.append(bytes).unwrap();
+            }
+            d.end_of_stream().unwrap();
+            assert!(d.frame_info(0).unwrap().complete);
+            assert!(d.next_frame().unwrap().is_some());
+        }
+        assert_eq!(d.open(&data[..data.len() - 1]), Err(Error::Truncated));
+        data[4] += 2;
+        assert_eq!(d.open(&data), Err(Error::Truncated));
+    }
 
     #[test]
     fn a_still_decodes_to_one_picture_and_then_ends() {
