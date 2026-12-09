@@ -616,3 +616,38 @@ fn short_animation_buffer_allows_retry_with_a_different_alpha_format() {
         }
     }
 }
+
+#[test]
+#[cfg(not(miri))]
+fn short_stream_buffer_allows_retry_with_a_different_filter() {
+    let bytes = fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("wpd-test-data/lossy.webp"),
+    )
+    .unwrap();
+    let options = Options {
+        bypass_filtering: true,
+        ..Options::default()
+    };
+    let mut reference = Decoder::new();
+    reference.set_format(Format::Bgra).unwrap();
+    reference.set_options(options).unwrap();
+    reference.open_borrowed(&bytes).unwrap();
+    let expected = reference.next_frame().unwrap().unwrap();
+
+    let mut retry = Decoder::new();
+    retry.set_format(Format::Bgra).unwrap();
+    retry.open_stream().unwrap();
+    retry.append(&bytes[..20]).unwrap();
+    assert!(retry.next_frame_into(&mut [], 0).unwrap().is_none());
+    let end = bytes.len() - 1;
+    retry.append(&bytes[20..end]).unwrap();
+    assert!(matches!(
+        retry.next_frame_into(&mut [], 0),
+        Err(wpd::api::Error::BufferTooSmall)
+    ));
+    retry.append(&bytes[end..]).unwrap();
+    retry.end_of_stream().unwrap();
+    retry.set_options(options).unwrap();
+    let got = retry.next_frame().unwrap().unwrap();
+    assert!(got.rows_of(0).eq(expected.rows_of(0)));
+}

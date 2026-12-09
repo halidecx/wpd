@@ -1086,7 +1086,35 @@ impl Decoder<'_> {
             let (size, padded_size) =
                 decoder.scan.chunk_extent(chunk_pos, size as usize);
 
-            if decoder.end - payload_pos < padded_size {
+            let complete = decoder.end - payload_pos >= padded_size;
+            // A size error must leave the frame available under new settings:
+            // in particular, the output format determines how it is composited.
+            if let Some(layout) = layout {
+                let canvas = (decoder.canvas_width, decoder.canvas_height);
+                let geometry = match chunk_type {
+                    TAG_ANMF if complete && decoder.anim_mode == ANIM_SUBFRAME => {
+                        let dims = container::anmf_dimensions(
+                            decoder.input.chunk(payload_pos, size.min(16)),
+                        )
+                        .ok_or((
+                            "invalid animation frame header",
+                            Error::InvalidData,
+                        ))?;
+                        Some((dims, true))
+                    }
+                    TAG_ANMF if complete => Some((canvas, true)),
+                    TAG_VP8 | TAG_VP8L if !decoder.animation && !decoder.still_done => {
+                        Some((canvas, chunk_type == TAG_VP8L))
+                    }
+                    _ => None,
+                };
+                if let Some(((w, h), packed)) = geometry {
+                    layout
+                        .check_frame(&decoder.options, w, h, packed)
+                        .map_err(|e| ("cannot output frame", e))?;
+                }
+            }
+            if !complete {
                 if !decoder.eos {
                     let avail = decoder.end - payload_pos;
 
@@ -1110,33 +1138,6 @@ impl Decoder<'_> {
                     return Ok(None); /* the rest of this chunk has not arrived yet */
                 }
                 return Err(("chunk runs past the end of the file", Error::Truncated));
-            }
-            // A size error must leave the frame available under new settings:
-            // in particular, the output format determines how it is composited.
-            if let Some(layout) = layout {
-                let canvas = (decoder.canvas_width, decoder.canvas_height);
-                let geometry = match chunk_type {
-                    TAG_ANMF if decoder.anim_mode == ANIM_SUBFRAME => {
-                        let dims = container::anmf_dimensions(
-                            decoder.input.chunk(payload_pos, size.min(16)),
-                        )
-                        .ok_or((
-                            "invalid animation frame header",
-                            Error::InvalidData,
-                        ))?;
-                        Some((dims, true))
-                    }
-                    TAG_ANMF => Some((canvas, true)),
-                    TAG_VP8 | TAG_VP8L if !decoder.animation && !decoder.still_done => {
-                        Some((canvas, chunk_type == TAG_VP8L))
-                    }
-                    _ => None,
-                };
-                if let Some(((w, h), packed)) = geometry {
-                    layout
-                        .check_frame(&decoder.options, w, h, packed)
-                        .map_err(|e| ("cannot output frame", e))?;
-                }
             }
             decoder.pos += 8 + padded_size;
 
